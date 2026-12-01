@@ -1,129 +1,311 @@
 <!DOCTYPE html>
-<html lang="uz">
+<html lang="uz" data-theme="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>O‘zbekiston — Havo sifati xaritasi</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#eef3f7;--ink:#152536;--muted:#68798a;--panel:#fff;--line:#dce5ec;--accent:#087e8b}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,Arial,sans-serif}
-header{padding:18px 22px;background:#102b3f;color:white;display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
-h1{font-size:20px;margin:0 0 4px}header p{margin:0;color:#c4d5df;font-size:12px}
-.status{font-size:12px;padding:7px 11px;border:1px solid #496579;border-radius:20px}
-main{max-width:1500px;margin:auto;padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px}
-.mapbox,.side{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 4px 18px #17324a0b}
-#map{height:calc(100vh - 170px);min-height:510px;width:100%}
-.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px;border-bottom:1px solid var(--line)}
-button,input{font:inherit}button{border:0;border-radius:8px;background:var(--accent);color:white;padding:9px 12px;cursor:pointer}
-button.secondary{background:#e8f0f4;color:#1b3a4e}input{min-width:0;width:100%;padding:9px;border:1px solid var(--line);border-radius:8px}
-.toolbar label{font-size:12px;color:var(--muted)}.toolbar .grow{flex:1;min-width:180px}
-.side{padding:15px;height:fit-content}.side h2{font-size:15px;margin:0 0 12px}
-.stat{background:#f3f7f9;padding:12px;border-radius:10px;margin-bottom:9px}
-.stat strong{display:block;font-size:24px}.stat span{font-size:12px;color:var(--muted)}
-.legend{display:grid;gap:7px;margin:12px 0 16px;font-size:12px}
-.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:7px}
-.station-list{max-height:330px;overflow:auto;border-top:1px solid var(--line);margin-top:12px}
-.station{padding:10px 2px;border-bottom:1px solid #edf1f4;display:flex;justify-content:space-between;gap:8px;font-size:12px;cursor:pointer}
-.station:hover{background:#f5f9fa}.station b{font-size:14px}
-.note{font-size:11px;line-height:1.5;color:var(--muted);margin-top:14px}
-.leaflet-popup-content{min-width:190px}.popup-title{font-weight:700;margin-bottom:5px}.popup-big{font-size:25px;font-weight:800}
-@media(max-width:850px){main{grid-template-columns:1fr}#map{height:62vh;min-height:420px}.side{order:2}}
+:root{--bg:#f3f6fa;--glass:rgba(255,255,255,.82);--glass2:rgba(255,255,255,.6);--ink:#0f1c2e;--muted:#64748b;--line:rgba(15,28,46,.1);--accent:#0ea5a4;--shadow:0 20px 50px -12px rgba(15,28,46,.25)}
+[data-theme=dark]{--bg:#0a121d;--glass:rgba(14,24,38,.78);--glass2:rgba(255,255,255,.05);--ink:#eaf1f8;--muted:#8da0b5;--line:rgba(255,255,255,.09);--accent:#2dd4bf;--shadow:0 24px 60px -14px rgba(0,0,0,.65)}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif;overflow:hidden}
+#map{position:fixed;inset:0;background:var(--bg)}
+.leaflet-container{font-family:inherit}
+.glass{background:var(--glass);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:20px}
+.top{position:fixed;top:16px;left:16px;z-index:900;display:flex;align-items:center;gap:14px;padding:12px 16px}
+.logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#2dd4bf,#3b82f6);display:grid;place-items:center;font-size:19px;box-shadow:0 6px 18px -4px #2dd4bfaa}
+.top h1{font-size:16px;margin:0;font-weight:800;letter-spacing:-.01em}.top p{margin:2px 0 0;font-size:11.5px;color:var(--muted)}
+.pill{font-size:11.5px;font-weight:600;padding:6px 11px;border-radius:99px;background:var(--glass2);border:1px solid var(--line);white-space:nowrap;display:flex;align-items:center;gap:7px}
+.pill i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 0 #22c55e88;animation:blink 2s infinite}
+.pill.err i{background:#ef4444}.pill.load i{background:#eab308}
+@keyframes blink{70%{box-shadow:0 0 0 7px #22c55e00}100%{box-shadow:0 0 0 0 #22c55e00}}
+.panel{position:fixed;top:16px;right:16px;bottom:16px;width:372px;z-index:900;display:flex;flex-direction:column;overflow:hidden}
+.ph{padding:16px 16px 12px;display:flex;gap:8px;align-items:center;justify-content:space-between}
+.ph h2{margin:0;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.btn{border:1px solid var(--line);background:var(--glass2);color:var(--ink);border-radius:11px;padding:8px 11px;font:600 12px Inter,sans-serif;cursor:pointer;transition:.15s}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.scroll{overflow:auto;padding:0 16px 16px;flex:1}
+.scroll::-webkit-scrollbar{width:6px}.scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:9px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.card{background:var(--glass2);border:1px solid var(--line);border-radius:15px;padding:12px 13px}
+.card b{display:block;font-size:24px;font-weight:800;letter-spacing:-.02em;line-height:1.1}.card span{font-size:11px;color:var(--muted)}
+.sec{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700;margin:18px 0 9px}
+.scale{display:grid;gap:5px}
+.band{display:grid;grid-template-columns:12px 1fr auto;gap:10px;align-items:center;font-size:12px;padding:7px 10px;border-radius:11px;background:var(--glass2);border:1px solid var(--line)}
+.band i{width:12px;height:12px;border-radius:4px}.band small{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.bar{display:flex;height:8px;border-radius:9px;overflow:hidden;margin-bottom:9px}
+.search{width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--glass2);color:var(--ink);font:500 13px Inter,sans-serif;outline:none;margin-bottom:8px}
+.search:focus{border-color:var(--accent)}
+.chips{display:flex;gap:6px;margin-bottom:6px}.chip.on{background:var(--accent);color:#04201f;border-color:var(--accent)}
+.st{display:grid;grid-template-columns:4px 1fr auto;gap:11px;align-items:center;padding:10px 10px 10px 0;border-bottom:1px solid var(--line);cursor:pointer;transition:.12s}
+.st:hover{background:var(--glass2)}.st .bar4{height:30px;border-radius:4px}
+.st b{font-size:13px;font-weight:600;display:block}.st small{color:var(--muted);font-size:11px}
+.st .v{font-size:16px;font-weight:800;text-align:right;font-variant-numeric:tabular-nums}.st .v small{display:block;font-weight:500}
+.note{font-size:11px;line-height:1.55;color:var(--muted);margin:14px 0 0}
+.pin{display:flex;align-items:center;justify-content:center;min-width:40px;height:28px;padding:0 9px;border-radius:15px;font:800 12px Inter,sans-serif;border:2px solid rgba(255,255,255,.92);box-shadow:0 5px 16px -3px var(--c);transform:translateZ(0)}
+.pin.hot{animation:pulse 2.2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 var(--c)}70%{box-shadow:0 0 0 12px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.leaflet-popup-content-wrapper{background:var(--glass);backdrop-filter:blur(16px);color:var(--ink);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
+.leaflet-popup-tip{background:var(--glass)}.leaflet-popup-content{margin:15px 16px;min-width:210px;font-size:12px}
+.leaflet-popup-content a{color:var(--accent)}.leaflet-container a.leaflet-popup-close-button{color:var(--muted)}
+.pt{font-weight:700;font-size:13.5px;margin-bottom:8px;padding-right:14px}.pv{font-size:32px;font-weight:800;letter-spacing:-.03em;line-height:1}.pv small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:0}
+.tag{display:inline-block;margin:8px 0;padding:3px 10px;border-radius:99px;font-weight:700;font-size:11px}
+.meter{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin:6px 0}.meter div{height:100%;border-radius:9px}
+.leaflet-bar a{background:var(--glass);color:var(--ink);border-color:var(--line);backdrop-filter:blur(10px)}
+.leaflet-control-attribution{background:var(--glass)!important;color:var(--muted)!important;font-size:10px;border-radius:10px 0 0 0}.leaflet-control-attribution a{color:var(--muted)!important}
+@media(max-width:900px){
+ .top{right:16px;top:10px;left:10px;right:10px;padding:10px 12px}.top .pill{display:none}.logo{width:32px;height:32px}.top p{display:none}
+ .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:46vh}
+}
 </style>
 </head>
 <body>
-<header>
- <div><h1>O‘zbekiston — havo sifati xaritasi</h1><p>Monitoring stansiyalari · interaktiv kuzatuv</p></div>
- <div class="status" id="status">Ma’lumotlar yuklanmoqda…</div>
+<div id="map"></div>
+
+<header class="top glass">
+ <div class="logo">🌬️</div>
+ <div style="flex:1"><h1>O‘zbekiston havo sifati</h1><p>PM2.5 · milliy me‘yor (ЎЕМ) bo‘yicha baholash</p></div>
+ <div class="pill load" id="status"><i></i><span>Yuklanmoqda…</span></div>
+ <button class="btn" id="home" title="Butun O‘zbekiston ko‘rinishi">🗺️ Umumiy</button>
+ <button class="btn" id="locate" title="Eng yaqin stansiyaga o‘tish">📍 Menga yaqin</button>
+ <button class="btn" id="theme" title="Mavzuni almashtirish">🌗</button>
 </header>
-<main>
- <section class="mapbox">
-  <div class="toolbar">
-   <span style="font-size:12px;color:#68798a;flex:1">AQICN ma’lumotlari avtomatik yuklanadi</span>
-   <button class="secondary" id="refresh">Hozir yangilash</button>
+
+<aside class="panel glass">
+ <div class="ph"><h2>Joriy holat</h2><button class="btn" id="refresh">⟳ Yangilash</button></div>
+ <div class="scroll">
+  <div class="grid">
+   <div class="card"><b id="sCount">—</b><span>PM2.5 stansiyalari</span></div>
+   <div class="card"><b id="sAvg">—</b><span>O‘rtacha, µg/m³</span></div>
+   <div class="card"><b id="sMax">—</b><span id="sMaxN">Eng yuqori</span></div>
+   <div class="card"><b id="sOk">—</b><span>Me‘yor doirasida</span></div>
   </div>
-  <div id="map"></div>
- </section>
- <aside class="side">
-  <h2>Joriy kuzatuv</h2>
-  <div class="stat"><strong id="count">—</strong><span>Javob qaytargan stansiyalar</span></div>
-  <div class="stat"><strong id="updated">—</strong><span>Oxirgi muvaffaqiyatli yangilanish</span></div>
-  <h2>Indeks ranglari (AQI)</h2>
-  <div class="legend">
-   <div><i class="dot" style="background:#35a853"></i>0–50 — yaxshi</div>
-   <div><i class="dot" style="background:#f2cf35"></i>51–100 — o‘rtacha</div>
-   <div><i class="dot" style="background:#ed9635"></i>101–150 — sezgir guruhlar uchun noqulay</div>
-   <div><i class="dot" style="background:#e34b4b"></i>151–200 — zararli</div>
-   <div><i class="dot" style="background:#9b59b6"></i>201–300 — juda zararli</div>
-   <div><i class="dot" style="background:#7b263e"></i>301+ — xavfli</div>
+
+  <div class="sec">PM2.5 shkalasi · O‘zbekiston me‘yori</div>
+  <div class="bar" id="bar"></div>
+  <div class="scale" id="scale"></div>
+
+  <div class="sec">Stansiyalar</div>
+  <input class="search" id="q" placeholder="Stansiya yoki shahar qidirish…">
+  <div class="chips">
+   <button class="btn chip on" data-f="all">Hammasi</button>
+   <button class="btn chip" data-f="over">Me‘yordan oshgan</button>
   </div>
-  <h2>Stansiyalar</h2>
-  <div id="stations" class="station-list"><p class="note">Kuzatuv stansiyalari yuklanmoqda…</p></div>
-  <p class="note">Ma’lumot manbasi: World Air Quality Index (AQICN) va tegishli ma’lumot yetkazib beruvchi tashkilotlar. AQI ranglari AQICN indeksiga tegishli; PM2.5 qiymati mavjud bo‘lsa alohida ko‘rsatiladi. Bu xarita O‘zgidrometning rasmiy bahosi hisoblanmaydi.</p>
-  <p class="note">Yangilanish oralig‘i: 10 daqiqa. API xizmatining kvotasi va foydalanish shartlari amal qiladi.</p>
- </aside>
-</main>
+  <div id="list"></div>
+
+  <p class="note">Shkala PM2.5 konsentratsiyasi (µg/m³) bo‘yicha tuzilgan: <b>35</b> — yangi milliy sifat standarti, <b>60</b> — O‘zgidromet qo‘llaydigan chegaraviy me‘yor (ЎЕМ). Yuqoridagi pog‘ona ЎЕМ ning karrali oshishiga mos. Chegaralarni kodning <code>BANDS</code> ro‘yxatida o‘zgartirish mumkin.</p>
+  <p class="note">Manba: AQICN (World Air Quality Index). AQI qiymatlari PM2.5 konsentratsiyasiga qayta hisoblangan; bu xarita O‘zgidrometning rasmiy bahosi emas. Yangilanish: har 10 daqiqada.</p>
+ </div>
+</aside>
+
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map=L.map('map').setView([41.2,64.5],5);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
- maxZoom:18,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-}).addTo(map);
-const API_TOKEN = 'a4f92ded2a197329c9ac064ca1aa69b60b9ffef7';
-let markers=[], refreshTimer=null, busy=false;
-const bounds='45.7,55.9,37.0,73.2'; // shimol, g‘arb, janub, sharq (AQICN tartibi)
+/* ================= SOZLAMALAR ================= */
+const TOKEN='a4f92ded2a197329c9ac064ca1aa69b60b9ffef7';
+const NORM=60; // PM2.5 uchun milliy chegaraviy me'yor (µg/m³)
+// O'zbekiston me'yorlariga asoslangan PM2.5 shkalasi (µg/m³). max — yuqori chegara
+const BANDS=[
+ {max:35,  c:'#22c55e',t:'#052e16',n:'Yaxshi',            r:'0 – 35'},
+ {max:60,  c:'#eab308',t:'#3b2a00',n:'O‘rtacha',          r:'36 – 60'},
+ {max:120, c:'#f97316',t:'#fff',   n:'Sezgirlar uchun zararli',r:'61 – 120 (1–2 ЎЕМ)'},
+ {max:180, c:'#ef4444',t:'#fff',   n:'Zararli',           r:'121 – 180 (2–3 ЎЕМ)'},
+ {max:300, c:'#a855f7',t:'#fff',   n:'Juda zararli',      r:'181 – 300 (3–5 ЎЕМ)'},
+ {max:1e9, c:'#9f1239',t:'#fff',   n:'Xavfli',            r:'300 dan yuqori (>5 ЎЕМ)'}
+];
+const NONE={c:'#64748b',t:'#fff',n:'PM2.5 ma‘lumoti yo‘q'};
+const REFRESH_MS=10*60*1000, MAX_AGE_H=48;
+
+/* O'zbekiston chegarasi: avval tashqi GeoJSON, bo'lmasa taxminiy zaxira kontur [lon,lat] */
+// Siz yuklaydigan GeoJSON fayl (index.html bilan bir papkada). Faqat stansiyalarni filtrlash uchun ishlatiladi.
+const BORDER_FILES=['uzbekistan.geojson','uzbekistan.json','./data/uzbekistan.geojson'];
+const BORDER_URL='https://cdn.jsdelivr.net/gh/johan/world.geo.json@master/countries/UZB.geo.json'; // zaxira
+const DRAW_BORDER=false;  // true bo'lsa xaritada chegara chizig'i va xira niqob chiziladi
+const REGION={s:36.9,w:55.8,n:45.8,e:73.3}; // O'zbekiston joylashgan hudud (janub, g'arb, shimol, sharq)
+const FALLBACK=[[55.97,41.31],[56,43],[56,45],[57.2,45.1],[58.6,45.55],[59.6,45],[60.6,44.3],[61.5,44.2],[61.2,43.5],[62.3,43.5],[64,43.6],[65.3,43.4],[66,42.9],[66.1,42],[67,41.4],[68,41],[68.7,41.1],[69.1,41.3],[69.3,41.6],[69.9,42],[70.4,41.9],[70.9,42.2],[71.2,42.15],[70.9,41.5],[71.3,41.15],[72.1,41.1],[72.7,41],[73.1,40.85],[72.7,40.55],[72.2,40.45],[71.8,40.2],[71,40.25],[70.6,40.5],[70,40.65],[69.3,40.55],[69.45,40.05],[68.7,39.95],[68.4,39.45],[67.7,39.5],[67.5,39.2],[67.8,38.9],[68.1,38.5],[68.1,38],[67.9,37.4],[67.8,37.15],[67.3,37.1],[66.5,37.37],[65.9,37.7],[65.5,38.2],[64.9,38.8],[64.1,38.95],[63.5,39.3],[62.6,39.9],[62.1,40.6],[61.4,41.3],[60.6,41],[60,41.5],[59.2,42],[58.4,42.6],[57.3,42.2],[56.5,41.5],[55.97,41.31]];
+
+/* ================= XARITA ================= */
 const $=id=>document.getElementById(id);
-function color(v){
- if(!Number.isFinite(v))return '#778899';
- if(v<=50)return '#35a853'; if(v<=100)return '#f2cf35';
- if(v<=150)return '#ed9635'; if(v<=200)return '#e34b4b';
- if(v<=300)return '#9b59b6'; return '#7b263e';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const map=L.map('map',{zoomControl:false,minZoom:2,worldCopyJump:true,zoomSnap:.25});
+L.control.zoom({position:'bottomleft'}).addTo(map);
+const TILES={dark:'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',light:'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'};
+let tile=null;
+function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('aq-theme',t)}catch(e){}
+ if(tile)map.removeLayer(tile);
+ tile=L.tileLayer(TILES[t],{subdomains:'abcd',maxZoom:18,attribution:'© OpenStreetMap · © CARTO · AQICN'}).addTo(map);tile.bringToBack();}
+let saved='dark';try{saved=localStorage.getItem('aq-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch(e){}
+setTheme(saved);
+$('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
+const fitPad=()=>innerWidth>900?{paddingTopLeft:[30,80],paddingBottomRight:[410,30]}:{paddingTopLeft:[10,70],paddingBottomRight:[10,innerHeight*.48]};
+const UZB_BOUNDS=[[37.1,55.9],[45.6,73.2]];
+map.fitBounds(UZB_BOUNDS,fitPad());
+
+/* ================= CHEGARA ================= */
+let POLYS=[]; // har biri: tashqi halqa [[lon,lat],...]
+async function getJSON(u,ms=6000){const c=new AbortController();setTimeout(()=>c.abort(),ms);const r=await fetch(u,{signal:c.signal});if(!r.ok)throw 0;return r.json();}
+function polysOf(g){ // har qanday GeoJSON: Geometry / Feature / FeatureCollection
+ const out=[];const walk=o=>{if(!o)return;
+  if(o.type==='FeatureCollection')o.features.forEach(walk);
+  else if(o.type==='Feature')walk(o.geometry);
+  else if(o.type==='Polygon')out.push(o.coordinates[0]);
+  else if(o.type==='MultiPolygon')o.coordinates.forEach(p=>out.push(p[0]));
+  else if(o.type==='GeometryCollection')o.geometries.forEach(walk);};
+ walk(g);return out;}
+async function loadBorder(){
+ let polys=[];
+ for(const u of [...BORDER_FILES,BORDER_URL]){try{polys=polysOf(await getJSON(u));if(polys.length)break;}catch(e){}}
+ if(!polys.length)polys=[FALLBACK];
+ POLYS=polys;
+ const ll=r=>r.map(([x,y])=>[y,x]);
+ if(DRAW_BORDER){
+  const world=[[-85,-180],[-85,180],[85,180],[85,-180]];
+  L.polygon([world,...POLYS.map(ll)],{stroke:false,fillColor:'#02060d',fillOpacity:.58,interactive:false}).addTo(map);
+  POLYS.forEach(r=>L.polygon(ll(r),{color:'#2dd4bf',weight:1.6,opacity:.95,fill:false,interactive:false}).addTo(map));
+ }
+ map.fitBounds([[REGION.s,REGION.w],[REGION.n,REGION.e]],fitPad());
 }
-function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function markerIcon(aqi){
- const c=color(aqi);
- return L.divIcon({className:'',html:`<div style="background:${c};color:#17212b;border:2px solid white;border-radius:20px;min-width:35px;height:31px;padding:0 5px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 1px 6px #0005">${Number.isFinite(aqi)?Math.round(aqi):'—'}</div>`,iconSize:[40,34],iconAnchor:[20,17]});
+function inside(lon,lat){
+ return POLYS.some(r=>{let c=false;
+  for(let i=0,j=r.length-1;i<r.length;j=i++){
+   const [xi,yi]=r[i],[xj,yj]=r[j];
+   if((yi>lat)!==(yj>lat)&&lon<(xj-xi)*(lat-yi)/(yj-yi)+xi)c=!c;}
+  return c;});
 }
-function showStations(data){
- markers.forEach(m=>map.removeLayer(m)); markers=[];
- const list=$('stations'); list.innerHTML='';
- const usable=(data||[]).filter(s=>s.lat&&s.lon&&s.station);
- usable.sort((a,b)=>(Number(b.aqi)||0)-(Number(a.aqi)||0));
- usable.forEach((s,i)=>{
-  const aqi=Number(s.aqi), pm=s.iaqi?.pm25?.v;
-  const name=s.station?.name||'Noma’lum stansiya';
-  const marker=L.marker([Number(s.lat),Number(s.lon)],{icon:markerIcon(aqi)}).addTo(map);
-  marker.bindPopup(`<div class="popup-title">${esc(name)}</div><div class="popup-big" style="color:${color(aqi)}">${Number.isFinite(aqi)?Math.round(aqi):'—'} AQI</div><div>PM2.5: <b>${pm!==undefined?esc(pm)+' µg/m³':'ma’lumot yo‘q'}</b></div><div style="font-size:11px;color:#667;margin-top:6px">Yangilangan: ${esc(s.time?.stime||'—')}</div><div style="font-size:11px;margin-top:5px">Manba: <a href="${esc(s.station?.url||'#')}" target="_blank" rel="noopener">AQICN stansiyasi</a></div>`);
-  markers.push(marker);
-  const row=document.createElement('div'); row.className='station';
-  row.innerHTML=`<span>${esc(name)}</span><b style="color:${color(aqi)}">${Number.isFinite(aqi)?Math.round(aqi):'—'}</b>`;
-  row.onclick=()=>{map.setView([Number(s.lat),Number(s.lon)],11);marker.openPopup();};
-  list.appendChild(row);
- });
- $('count').textContent=usable.length;
- if(!usable.length)list.innerHTML='<p class="note">Ushbu hudud uchun stansiya ma’lumoti topilmadi.</p>';
+const UZ_NAME=/uzbek|o.zbek|ўзбек|узбек/i;
+
+/* ================= AQI → PM konsentratsiyasi ================= */
+const BP25=[[0,12,0,50],[12.1,35.4,51,100],[35.5,55.4,101,150],[55.5,150.4,151,200],[150.5,250.4,201,300],[250.5,350.4,301,400],[350.5,500.4,401,500]];
+const BP10=[[0,54,0,50],[55,154,51,100],[155,254,101,150],[255,354,151,200],[355,424,201,300],[425,504,301,400],[505,604,401,500]];
+function toConc(aqi,bp){
+ if(!Number.isFinite(aqi))return NaN;
+ for(const [cl,ch,al,ah] of bp) if(aqi<=ah) return +(cl+(aqi-al)*(ch-cl)/(ah-al)).toFixed(1);
+ return bp[bp.length-1][1];
 }
-async function loadData(){
- if(busy)return;
- busy=true; $('status').textContent='Yuklanmoqda…';
+const bandOf=v=>Number.isFinite(v)?BANDS.find(b=>v<=b.max):NONE;
+
+/* ================= MA'LUMOT YUKLASH ================= */
+const api=(path)=>fetch('https://api.waqi.info'+path+(path.includes('?')?'&':'?')+'token='+TOKEN,{cache:'no-store'}).then(r=>r.json());
+const KEYWORDS=['uzbekistan','tashkent','samarkand','bukhara','andijan','fergana','namangan','nukus','urgench','karshi','termez','navoi','jizzakh','gulistan','kokand','khiva','chirchik','angren'];
+function tiles(){const out=[],la0=REGION.s,la1=REGION.n,lo0=REGION.w,lo1=REGION.e,nr=3,nc=4;
+ for(let i=0;i<nr;i++)for(let j=0;j<nc;j++){
+  const a=la0+(la1-la0)*i/nr,b=la0+(la1-la0)*(i+1)/nr,c=lo0+(lo1-lo0)*j/nc,d=lo0+(lo1-lo0)*(j+1)/nc;
+  out.push(`${a.toFixed(2)},${c.toFixed(2)},${b.toFixed(2)},${d.toFixed(2)}`);}
+ return out;}
+async function listStations(){
+ const found=new Map();
+ const add=(uid,lat,lon,name)=>{lat=+lat;lon=+lon;if(uid!=null&&Number.isFinite(lat)&&Number.isFinite(lon)&&!found.has(uid))found.set(uid,{uid,lat,lon,name:name||''});};
+ const jobs=[
+  ...tiles().map(t=>api('/map/bounds/?latlng='+t).then(j=>{if(j.status==='ok')j.data.forEach(s=>add(s.uid,s.lat,s.lon,s.station?.name));}).catch(()=>{})),
+  ...KEYWORDS.map(k=>api('/v2/search/?keyword='+encodeURIComponent(k)).then(j=>{if(j.status==='ok')j.data.forEach(s=>add(s.uid,s.station?.geo?.[0],s.station?.geo?.[1],s.station?.name));}).catch(()=>{}))
+ ];
+ await Promise.all(jobs);
+ return [...found.values()].filter(s=>inside(s.lon,s.lat)||UZ_NAME.test(s.name));
+}
+async function pool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const k=i++;await fn(items[k],k);}}));}
+
+let DATA=[],layer=L.layerGroup().addTo(map),busy=false,filter='all',query='',markerById={};
+function setStatus(txt,cls=''){const s=$('status');s.className='pill '+cls;s.querySelector('span').textContent=txt;}
+async function load(){
+ if(busy)return;busy=true;setStatus('Yuklanmoqda…','load');
  try{
-  const url=`https://api.waqi.info/map/bounds/?latlng=${bounds}&token=${encodeURIComponent(API_TOKEN)}`;
-  const response=await fetch(url,{cache:'no-store'});
-  if(!response.ok)throw new Error('HTTP '+response.status);
-  const json=await response.json();
-  if(json.status!=='ok')throw new Error(json.data||'API so‘rovi bajarilmadi');
-  showStations(json.data);
-  const now=new Date();
-  $('updated').textContent=now.toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'});
-  $('status').textContent='Yangilandi · '+now.toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'});
- }catch(e){
-  $('status').textContent='Xatolik: '+e.message;
-  $('stations').innerHTML='<p class="note">Ma’lumot olinmadi. Tokenni tekshiring yoki birozdan keyin qayta urinib ko‘ring. Brauzer konsolida batafsil xatolik ko‘rinishi mumkin.</p>';
- }finally{busy=false;}
+  if(!POLYS.length)await loadBorder();
+  const sts=await listStations();
+  if(!sts.length)throw new Error('O‘zbekiston stansiyalari topilmadi');
+  const out=[];let done=0;
+  await pool(sts,10,async s=>{
+   try{
+    const j=await api('/feed/@'+s.uid+'/');
+    if(j.status==='ok'&&j.data&&typeof j.data==='object'){
+     const d=j.data,iso=d.time?.iso,age=iso?(Date.now()-new Date(iso))/36e5:0;
+     if(age<=MAX_AGE_H){
+      const p25=toConc(+d.iaqi?.pm25?.v,BP25),p10=toConc(+d.iaqi?.pm10?.v,BP10);
+      const nm=(d.city?.name||s.name||'Stansiya').replace(/,?\s*(Uzbekistan|O‘zbekiston|Узбекистан)\s*$/i,'');
+      out.push({...s,name:nm,pm25:p25,pm10:p10,aqi:+d.aqi,time:d.time?.s||'',url:d.city?.url||''});
+     }
+    }
+   }catch(e){}
+   setStatus(`Yuklanmoqda ${++done}/${sts.length}`,'load');
+  });
+  DATA=out;render();
+  const t=new Date().toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'});
+  setStatus('Yangilandi · '+t);
+ }catch(e){setStatus('Xatolik: '+e.message,'err');$('list').innerHTML='<p class="note">Ma’lumot olinmadi. Token yoki internetni tekshirib, qayta urinib ko‘ring.</p>';}
+ finally{busy=false;}
 }
-$('refresh').addEventListener('click',loadData);
-loadData();
-refreshTimer=setInterval(loadData,10*60*1000);
+
+/* ================= CHIZISH ================= */
+function icon(s){
+ const b=bandOf(s.pm25),v=Number.isFinite(s.pm25)?Math.round(s.pm25):'—';
+ return L.divIcon({className:'',iconSize:[44,32],iconAnchor:[22,16],
+  html:`<div class="pin ${s.pm25>180?'hot':''}" style="background:${b.c};color:${b.t};--c:${b.c}${Number.isFinite(s.pm25)?'':';opacity:.7'}">${v}</div>`});
+}
+function popup(s){
+ const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0;
+ return `<div class="pt">${esc(s.name)}</div>
+ <div class="pv" style="color:${b.c}">${ok?s.pm25.toFixed(1):'—'} <small>µg/m³ PM2.5</small></div>
+ <span class="tag" style="background:${b.c};color:${b.t}">${b.n}</span>
+ ${ok?`<div style="color:var(--muted)">Me‘yorga nisbatan: <b style="color:var(--ink)">×${ratio.toFixed(2)}</b> (ЎЕМ ${NORM})</div><div class="meter"><div style="width:${Math.min(100,ratio*50)}%;background:${b.c}"></div></div>`:''}
+ ${Number.isFinite(s.pm10)?`<div>PM10: <b>${s.pm10} µg/m³</b></div>`:''}
+ <div style="color:var(--muted);margin-top:7px;font-size:11px">Yangilangan: ${esc(s.time||'—')}</div>
+ ${s.url?`<div style="margin-top:5px;font-size:11px"><a href="${esc(s.url)}" target="_blank" rel="noopener">AQICN sahifasi ↗</a></div>`:''}`;
+}
+function render(){
+ layer.clearLayers();markerById={};
+ const vis=DATA.filter(s=>filter==='all'||(s.pm25>NORM));
+ vis.forEach(s=>{const m=L.marker([s.lat,s.lon],{icon:icon(s),riseOnHover:true,zIndexOffset:Number.isFinite(s.pm25)?Math.round(s.pm25):-100}).bindPopup(popup(s),{maxWidth:280}).addTo(layer);markerById[s.uid]=m;});
+ const w=DATA.filter(s=>Number.isFinite(s.pm25));
+ $('sCount').textContent=w.length;
+ $('sAvg').textContent=w.length?Math.round(w.reduce((a,s)=>a+s.pm25,0)/w.length):'—';
+ const mx=w.reduce((a,s)=>!a||s.pm25>a.pm25?s:a,null);
+ $('sMax').textContent=mx?Math.round(mx.pm25):'—';$('sMaxN').textContent=mx?'Eng yuqori · '+mx.name.split(',')[0]:'Eng yuqori';
+ $('sOk').textContent=w.length?Math.round(w.filter(s=>s.pm25<=NORM).length/w.length*100)+'%':'—';
+ const q=query.trim().toLowerCase();
+ const rows=vis.filter(s=>!q||s.name.toLowerCase().includes(q)).sort((a,b)=>(Number.isFinite(b.pm25)?b.pm25:-1)-(Number.isFinite(a.pm25)?a.pm25:-1));
+ $('list').innerHTML=rows.length?rows.map(s=>{const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25);
+  return `<div class="st" data-id="${s.uid}"><div class="bar4" style="background:${b.c}"></div><div><b>${esc(s.name)}</b><small>${b.n}</small></div><div class="v" style="color:${b.c}">${ok?Math.round(s.pm25):'—'}<small>${ok?'×'+(s.pm25/NORM).toFixed(1):''}</small></div></div>`}).join(''):'<p class="note">Stansiya topilmadi.</p>';
+}
+$('list').addEventListener('click',e=>{const el=e.target.closest('.st');if(!el)return;const s=DATA.find(x=>String(x.uid)===el.dataset.id),m=markerById[el.dataset.id];
+ if(s&&m){map.flyTo([s.lat,s.lon],11,{duration:.8});setTimeout(()=>m.openPopup(),850);}});
+$('q').addEventListener('input',e=>{query=e.target.value;render();});
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{document.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');filter=c.dataset.f;render();});
+$('refresh').onclick=load;
+$('home').onclick=()=>map.flyToBounds([[REGION.s,REGION.w],[REGION.n,REGION.e]],{...fitPad(),duration:.8});
+
+/* Eng yaqin stansiya */
+const km=(a,b,c,d)=>{const R=6371,r=Math.PI/180,x=(c-a)*r,y=(d-b)*r,h=Math.sin(x/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin(y/2)**2;return 2*R*Math.asin(Math.sqrt(h));};
+let meMarker=null;
+$('locate').onclick=()=>{
+ const btn=$('locate');
+ if(!navigator.geolocation){setStatus('Brauzer joylashuvni qo‘llamaydi','err');return;}
+ btn.textContent='⏳ Aniqlanmoqda…';
+ navigator.geolocation.getCurrentPosition(async pos=>{
+  btn.textContent='📍 Menga yaqin';
+  const {latitude:la,longitude:lo}=pos.coords;
+  for(let i=0;i<40&&!DATA.length;i++)await new Promise(r=>setTimeout(r,500)); // ma'lumot yuklanishini kutish
+  const pool=DATA.filter(s=>Number.isFinite(s.pm25)),src=pool.length?pool:DATA;
+  if(!src.length){setStatus('Stansiyalar hali yuklanmadi','err');return;}
+  const best=src.map(s=>({s,d:km(la,lo,s.lat,s.lon)})).sort((a,b)=>a.d-b.d)[0];
+  if(meMarker)map.removeLayer(meMarker);
+  meMarker=L.circleMarker([la,lo],{radius:8,color:'#fff',weight:3,fillColor:'#3b82f6',fillOpacity:1}).addTo(map).bindTooltip('Siz shu yerdasiz');
+  if(filter!=='all'&&!(best.s.pm25>NORM)){filter='all';document.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x.dataset.f==='all'));render();}
+  const m=markerById[best.s.uid];
+  map.flyToBounds([[la,lo],[best.s.lat,best.s.lon]],{padding:[80,80],maxZoom:12,duration:1});
+  setTimeout(()=>{if(m)m.openPopup();},1100);
+  setStatus(`Eng yaqin: ${best.s.name.split(',')[0]} · ${best.d.toFixed(1)} km`);
+ },err=>{
+  btn.textContent='📍 Menga yaqin';
+  setStatus(err.code===1?'Joylashuvga ruxsat berilmadi':'Joylashuvni aniqlab bo‘lmadi','err');
+ },{enableHighAccuracy:true,timeout:12000,maximumAge:60000});
+};
+
+/* Shkala (legenda) */
+$('bar').innerHTML=BANDS.map(b=>`<div style="flex:1;background:${b.c}"></div>`).join('');
+$('scale').innerHTML=BANDS.map(b=>`<div class="band"><i style="background:${b.c}"></i><span>${b.n}</span><small>${b.r}</small></div>`).join('');
+
+load();setInterval(load,REFRESH_MS);
 </script>
 </body>
 </html>

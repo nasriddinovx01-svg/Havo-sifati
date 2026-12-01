@@ -84,18 +84,24 @@ def km(lat1, lon1, lat2, lon2):
     return 2 * 6371 * asin(sqrt(a))
 
 
+NEIGHBOURS = ("tajikistan", "kazakhstan", "kyrgyzstan", "turkmenistan", "afghanistan")
+
+
 def country_of(url):
-    """The country AQICN files the station under, from its page address."""
-    if not url:
-        return ""
-    parts = [p for p in url.split("/city/")[-1].split("/") if p]
-    return parts[0].lower() if parts else ""
+    """What the station's AQICN page address says: 'uzbekistan', a neighbour, or nothing."""
+    low = (url or "").lower()
+    if "uzbekistan" in low:
+        return "uzbekistan"
+    for c in NEIGHBOURS:
+        if c in low:
+            return c
+    return ""
 
 
 def place(lat, lon, raw_name, url=""):
     """The nearest town of Uzbekistan, or None when the station is not ours."""
     country = country_of(url)
-    if country and country != "uzbekistan":
+    if country in NEIGHBOURS:
         return None
     low = raw_name.lower()
     if any(f in low for f in FOREIGN) or (KZ_LETTERS & set(low)):

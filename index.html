@@ -34,7 +34,7 @@ button.secondary{background:#e8f0f4;color:#1b3a4e}input{min-width:0;width:100%;p
 <body>
 <header>
  <div><h1>O‘zbekiston — havo sifati xaritasi</h1><p>Monitoring stansiyalari · interaktiv kuzatuv</p></div>
- <div class="status" id="status">API kaliti kiritilmagan</div>
+ <div class="status" id="status">Ma’lumotlar yuklanmoqda…</div>
 </header>
 <main>
  <section class="mapbox">
@@ -58,7 +58,7 @@ button.secondary{background:#e8f0f4;color:#1b3a4e}input{min-width:0;width:100%;p
    <div><i class="dot" style="background:#7b263e"></i>301+ — xavfli</div>
   </div>
   <h2>Stansiyalar</h2>
-  <div id="stations" class="station-list"><p class="note">API tokenini kiriting va «Ma’lumotni yuklash» tugmasini bosing.</p></div>
+  <div id="stations" class="station-list"><p class="note">Kuzatuv stansiyalari yuklanmoqda…</p></div>
   <p class="note">Ma’lumot manbasi: World Air Quality Index (AQICN) va tegishli ma’lumot yetkazib beruvchi tashkilotlar. AQI ranglari AQICN indeksiga tegishli; PM2.5 qiymati mavjud bo‘lsa alohida ko‘rsatiladi. Bu xarita O‘zgidrometning rasmiy bahosi hisoblanmaydi.</p>
   <p class="note">Yangilanish oralig‘i: 10 daqiqa. API xizmatining kvotasi va foydalanish shartlari amal qiladi.</p>
  </aside>
@@ -69,7 +69,8 @@ const map=L.map('map').setView([41.2,64.5],5);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
  maxZoom:18,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
 }).addTo(map);
-const API_TOKEN = 'a4f92ded2a197329c9ac064ca1aa69b60b9ffef7';\nlet markers=[], refreshTimer=null, busy=false;
+const API_TOKEN = 'a4f92ded2a197329c9ac064ca1aa69b60b9ffef7';
+let markers=[], refreshTimer=null, busy=false;
 const bounds='37.0,55.9,45.7,73.2'; // janub, g‘arb, shimol, sharq
 const $=id=>document.getElementById(id);
 function color(v){

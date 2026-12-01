@@ -194,11 +194,12 @@ const bandOf=v=>Number.isFinite(v)?BANDS.find(b=>v<=b.max):NONE;
 /* ================= MA'LUMOT YUKLASH ================= */
 let API_ERR='';
 let inflight=0;const waitq=[];
-const slot=()=>new Promise(r=>{const go=()=>{inflight++;r();};inflight<5?go():waitq.push(go);});
+const slot=()=>new Promise(r=>{const go=()=>{inflight++;r();};inflight<3?go():waitq.push(go);});
 const free=()=>{inflight--;const n=waitq.shift();if(n)n();};
 async function api(path,tries=3){ // so'rovlarni navbatga qo'yadi: bir vaqtda ko'p so'rov kvotani to'ldirib, faqat birinchisi (Toshkent) o'tib qolmasin
  await slot();
  try{
+  await new Promise(r=>setTimeout(r,120)); // so'rovlar orasida kichik pauza
   for(let i=0;i<tries;i++){
    try{
     const j=await fetch('https://api.waqi.info'+path+(path.includes('?')?'&':'?')+'token='+TOKEN,{cache:'no-store'}).then(r=>r.json());

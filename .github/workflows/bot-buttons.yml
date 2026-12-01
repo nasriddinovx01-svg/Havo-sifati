@@ -1,0 +1,52 @@
+name: Bot buttons
+# Run manually (Actions -> Bot buttons -> Run workflow). It uses the secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+#  1) sets the bot's menu button (private chats) to open the Mini App menu with all projects;
+#  2) sends one message to the chat with a button for every project.
+on:
+  workflow_dispatch:
+    inputs:
+      send_message:
+        description: "Send the message with project buttons to the chat"
+        type: boolean
+        default: true
+      set_menu_button:
+        description: "Set the bot menu button (Mini App menu)"
+        type: boolean
+        default: true
+permissions: {contents: read}
+jobs:
+  buttons:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+      MENU_URL: https://nasriddinovx01-svg.github.io/Havo-sifati/menu/
+    steps:
+      - name: Check secrets
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::secret TELEGRAM_BOT_TOKEN is not set"; exit 1; fi
+          curl -fsS "https://api.telegram.org/bot${TOKEN}/getMe" | jq '{ok, bot: .result.username}'
+
+      - name: Set menu button
+        if: ${{ inputs.set_menu_button }}
+        run: |
+          jq -n --arg u "$MENU_URL" '{menu_button:{type:"web_app",text:"Meteo Kuzatuv",web_app:{url:$u}}}' \
+          | curl -fsS "https://api.telegram.org/bot${TOKEN}/setChatMenuButton" -H 'Content-Type: application/json' -d @- | jq .
+
+      - name: Send project buttons
+        if: ${{ inputs.send_message }}
+        run: |
+          if [ -z "$CHAT" ]; then echo "::error::secret TELEGRAM_CHAT_ID is not set"; exit 1; fi
+          jq -n --arg chat "$CHAT" '{
+            chat_id: $chat,
+            text: "🌦 Meteo Kuzatuv — O‘zbekiston ob-havo va havo sifati\nLoyihani tanlang:",
+            reply_markup: {inline_keyboard: [
+              [{text:"🌫️ Havo sifati",                url:"https://nasriddinovx01-svg.github.io/Havo-sifati/"}],
+              [{text:"🌧️ Yog‘in va qor (video)",       url:"https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"}],
+              [{text:"☔ Yog‘in prognozi",              url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"}],
+              [{text:"🗓️ 3 kunlik yog‘in (multimodel)", url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"}],
+              [{text:"🌡️ Harorat prognozi",            url:"https://nasriddinovx01-svg.github.io/meteo-map/"}],
+              [{text:"🌍 3D globus (ECMWF)",           url:"https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"}]
+            ]}}' \
+          | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- | jq '{ok, error: .description}'

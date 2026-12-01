@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 5
     env:
       TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+      CHAT: ${{ vars.TELEGRAM_CHAT_ID || '@kuzatuv_meteo' }}
       MENU_URL: https://nasriddinovx01-svg.github.io/Havo-sifati/menu/
     steps:
       - name: Check secrets

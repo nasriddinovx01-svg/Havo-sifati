@@ -1,0 +1,49 @@
+name: Yogin map video
+# Records the live 3-hourly precipitation map (Yog-in-prognoz-3soat) into an MP4 that looks
+# exactly like the site, and posts it to the channel. Same look as the temperature video.
+on:
+  schedule:
+    - cron: "20 11 * * *"      # 11:20 UTC = 16:20 Tashkent, after the midday data update
+  workflow_dispatch:
+    inputs:
+      page_url:
+        description: "Page to record"
+        required: false
+        default: "https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"
+      send:
+        description: "Post the video to the channel"
+        type: boolean
+        default: true
+permissions: {contents: read}
+concurrency: {group: map-video, cancel-in-progress: false}
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      CHAT: ${{ vars.TELEGRAM_CHAT_ID || '@kuzatuv_meteo' }}
+      PAGE_URL: ${{ github.event.inputs.page_url || 'https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/' }}
+      OUT: yogin_3soat.mp4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "20"}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm i -D playwright@1.49.1 && npx playwright install --with-deps chromium
+      - name: Record the map
+        run: node tools/map_video.js
+      - uses: actions/upload-artifact@v4
+        with: {name: yogin-map-video, path: yogin_3soat.mp4}
+      - name: Post to channel
+        if: ${{ github.event_name == 'schedule' || inputs.send }}
+        continue-on-error: true
+        run: |
+          KB=$(jq -nc '{inline_keyboard:[
+                [{text:"🗓️ Xaritani ochish", url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"}],
+                [{text:"🌫️ Havo sifati",     url:"https://nasriddinovx01-svg.github.io/Havo-sifati/"}]]}')
+          curl -sS "https://api.telegram.org/bot${TOKEN}/sendVideo" \
+            --form-string "chat_id=${CHAT}" \
+            --form-string "caption=☔️ Kutilayotgan yog'in miqdori (har 3 soatlik, multimodel: ECMWF, AIFS, ICON, GFS). Aniq hudud uchun xaritani oching." \
+            --form-string "reply_markup=${KB}" \
+            -F "video=@${OUT}" -F "supports_streaming=true" | jq '{ok, error: .description}'

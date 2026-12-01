@@ -24,7 +24,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .pill i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 0 #22c55e88;animation:blink 2s infinite}
 .pill.err i{background:#ef4444}.pill.load i{background:#eab308}
 @keyframes blink{70%{box-shadow:0 0 0 7px #22c55e00}100%{box-shadow:0 0 0 0 #22c55e00}}
-.panel{position:fixed;top:16px;right:16px;bottom:16px;width:372px;z-index:900;display:flex;flex-direction:column;overflow:hidden}
+.panel{position:fixed;top:16px;right:16px;bottom:16px;width:340px;transition:height .2s;z-index:900;display:flex;flex-direction:column;overflow:hidden}
 .ph{padding:16px 16px 12px;display:flex;gap:8px;align-items:center;justify-content:space-between}
 .ph h2{margin:0;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
 .btn{border:1px solid var(--line);background:var(--glass2);color:var(--ink);border-radius:11px;padding:8px 11px;font:600 12px Inter,sans-serif;cursor:pointer;transition:.15s}
@@ -48,10 +48,14 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .st .v{font-size:16px;font-weight:800;text-align:right;font-variant-numeric:tabular-nums}.st .v small{display:block;font-weight:500}
 .note{font-size:11px;line-height:1.55;color:var(--muted);margin:14px 0 0}
 .pin{display:flex;align-items:center;justify-content:center;min-width:40px;height:28px;padding:0 9px;border-radius:15px;font:800 12px Inter,sans-serif;border:2px solid rgba(255,255,255,.92);box-shadow:0 5px 16px -3px var(--c);transform:translateZ(0)}
-.pin.hot{animation:pulse 2.2s infinite}.pin.mdl{border-style:dashed}
+.pin.hot{animation:pulse 2.2s infinite}
+.pin2{display:flex;height:30px;border-radius:15px;overflow:hidden;border:2px solid rgba(255,255,255,.92);box-shadow:0 5px 16px -3px rgba(0,0,0,.5);font:800 12.5px Inter,sans-serif;transform:translateZ(0)}
+.pin2 b{display:flex;align-items:center;justify-content:center;min-width:36px;padding:0 7px}.pin2.mdl{border-style:dashed}.pin2.hot{animation:pulse 2.2s infinite}
+.leg b{display:block;font-size:11px;margin:8px 0 5px}.lg{display:flex;flex-wrap:wrap;gap:3px 10px;font-size:11px;color:var(--muted)}.lg span{display:flex;align-items:center;gap:5px}.lg i{width:9px;height:9px;border-radius:3px}
+#expand{display:none}.pin.mdl{border-style:dashed}
 @keyframes pulse{0%{box-shadow:0 0 0 0 var(--c)}70%{box-shadow:0 0 0 12px transparent}100%{box-shadow:0 0 0 0 transparent}}
 .leaflet-popup-content-wrapper{background:var(--glass);backdrop-filter:blur(16px);color:var(--ink);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
-.leaflet-popup-tip{background:var(--glass)}.leaflet-popup-content{margin:15px 16px;min-width:210px;font-size:12px}
+.leaflet-popup-tip{background:var(--glass)}.leaflet-popup-content{margin:15px 16px;min-width:250px;font-size:12px}
 .leaflet-popup-content a{color:var(--accent)}.leaflet-container a.leaflet-popup-close-button{color:var(--muted)}
 .pt{font-weight:700;font-size:13.5px;margin-bottom:8px;padding-right:14px}.pv{font-size:32px;font-weight:800;letter-spacing:-.03em;line-height:1}.pv small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:0}
 .tag{display:inline-block;margin:8px 0;padding:3px 10px;border-radius:99px;font-weight:700;font-size:11px}
@@ -60,7 +64,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .leaflet-control-attribution{background:var(--glass)!important;color:var(--muted)!important;font-size:10px;border-radius:10px 0 0 0}.leaflet-control-attribution a{color:var(--muted)!important}
 @media(max-width:900px){
  .top{right:16px;top:10px;left:10px;right:10px;padding:10px 12px}.top .pill{display:none}.logo{width:32px;height:32px}.top p{display:none}
- .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:46vh}
+ .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:34vh}.panel.big{height:72vh}#expand{display:inline-block}
 }
 </style>
 </head>
@@ -77,20 +81,21 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 </header>
 
 <aside class="panel glass">
- <div class="ph"><h2>Joriy holat</h2><button class="btn" id="refresh">⟳ Yangilash</button></div>
+ <div class="ph"><h2>Joriy holat</h2><div style="display:flex;gap:6px"><button class="btn" id="refresh">⟳ Yangilash</button><button class="btn" id="expand" title="Panelni kattalashtirish">⤢</button></div></div>
  <div class="scroll">
   <div class="grid">
    <div class="card"><b id="sCount">—</b><span>PM2.5 stansiyalari</span></div>
-   <div class="card"><b id="sAvg">—</b><span>O‘rtacha, µg/m³</span></div>
+   <div class="card"><b id="sAvg">—</b><span id="sAvgN">O‘rtacha, µg/m³</span></div>
    <div class="card"><b id="sMax">—</b><span id="sMaxN">Eng yuqori</span></div>
-   <div class="card"><b id="sOk">—</b><span>Me‘yor doirasida</span></div>
+   <div class="card"><b id="sOk">—</b><span id="sOkN">Me‘yor doirasida</span></div>
   </div>
 
   <p class="note" id="diag" style="margin:10px 0 0"></p>
 
-  <div class="sec">PM2.5 shkalasi · O‘zbekiston me‘yori</div>
-  <div class="bar" id="bar"></div>
-  <div class="scale" id="scale"></div>
+  <div class="sec">Ranglar shkalasi</div>
+  <div class="leg"><b>US AQI</b><div class="bar" id="bar1"></div><div class="lg" id="lg1"></div></div>
+  <div class="leg"><b>O‘zbekiston me‘yori · PM2.5 µg/m³</b><div class="bar" id="bar2"></div><div class="lg" id="lg2"></div></div>
+  <p class="note" style="margin:8px 0 0">Pin: chapda — US AQI, o‘ngda — PM2.5 (µg/m³, ЎЕМ bo‘yicha). Darajalar: Yaxshi → O‘rtacha → Sezgirlar uchun zararli → Zararli → Juda zararli → Xavfli.</p>
 
   <div class="sec">Stansiyalar</div>
   <input class="search" id="q" placeholder="Stansiya yoki shahar qidirish…">
@@ -143,7 +148,7 @@ function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.s
 let saved='dark';try{saved=localStorage.getItem('aq-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch(e){}
 setTheme(saved);
 $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
-const fitPad=()=>innerWidth>900?{paddingTopLeft:[30,80],paddingBottomRight:[410,30]}:{paddingTopLeft:[10,70],paddingBottomRight:[10,innerHeight*.48]};
+const fitPad=()=>innerWidth>900?{paddingTopLeft:[30,80],paddingBottomRight:[370,30]}:{paddingTopLeft:[10,70],paddingBottomRight:[10,innerHeight*.40]};
 const UZB_BOUNDS=[[37.1,55.9],[45.6,73.2]];
 map.fitBounds(UZB_BOUNDS,fitPad());
 
@@ -189,6 +194,9 @@ function toConc(aqi,bp){
  for(const [cl,ch,al,ah] of bp) if(aqi<=ah) return +(cl+(aqi-al)*(ch-cl)/(ah-al)).toFixed(1);
  return bp[bp.length-1][1];
 }
+const AQI_BANDS=[{max:50,c:'#22c55e',t:'#052e16',n:'Yaxshi'},{max:100,c:'#eab308',t:'#3b2a00',n:'O‘rtacha'},{max:150,c:'#f97316',t:'#fff',n:'Sezgirlar uchun zararli'},{max:200,c:'#ef4444',t:'#fff',n:'Zararli'},{max:300,c:'#a855f7',t:'#fff',n:'Juda zararli'},{max:1e9,c:'#9f1239',t:'#fff',n:'Xavfli'}];
+function aqiOf(c){if(!Number.isFinite(c))return NaN;for(const [cl,ch,al,ah] of BP25)if(c<=ch)return Math.round(al+(Math.max(c,cl)-cl)*(ah-al)/(ch-cl));return 500;}
+const aqiBand=a=>Number.isFinite(a)?AQI_BANDS.find(b=>a<=b.max):NONE;
 const bandOf=v=>Number.isFinite(v)?BANDS.find(b=>v<=b.max):NONE;
 
 /* ================= MA'LUMOT YUKLASH ================= */
@@ -303,19 +311,19 @@ async function load(){
 
 /* ================= CHIZISH ================= */
 function icon(s){
- const b=bandOf(s.pm25),v=Number.isFinite(s.pm25)?Math.round(s.pm25):'—';
- return L.divIcon({className:'',iconSize:[44,32],iconAnchor:[22,16],
-  html:`<div class="pin ${s.pm25>180?'hot':''} ${s.model?'mdl':''}" style="background:${b.c};color:${b.t};--c:${b.c}${Number.isFinite(s.pm25)&&!s.stale?'':';opacity:.55'}">${v}</div>`});
+ const ok=Number.isFinite(s.pm25),b=bandOf(s.pm25),a=ok?aqiOf(s.pm25):NaN,ab=aqiBand(a);
+ return L.divIcon({className:'',iconSize:[80,30],iconAnchor:[40,15],
+  html:`<div class="pin2 ${s.pm25>180?'hot':''} ${s.model?'mdl':''}" style="--c:${b.c}${ok&&!s.stale?'':';opacity:.55'}"><b style="background:${ab.c};color:${ab.t}">${ok?a:'—'}</b><b style="background:${b.c};color:${b.t}">${ok?Math.round(s.pm25):'—'}</b></div>`});
 }
 function popup(s){
- const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0;
+ const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0,a=ok?aqiOf(s.pm25):NaN,ab=aqiBand(a);
+ const col=(h,v,u,x)=>`<div><div style="font-size:10.5px;color:var(--muted);font-weight:600">${h}</div><div class="pv" style="font-size:28px;color:${x.c}">${v}<small>${u}</small></div><span class="tag" style="background:${x.c};color:${x.t}">${x.n}</span></div>`;
  return `<div class="pt">${esc(s.name)}</div>
- <div class="pv" style="color:${b.c}">${ok?s.pm25.toFixed(1):'—'} <small>µg/m³ PM2.5</small></div>
- <span class="tag" style="background:${b.c};color:${b.t}">${b.n}</span>
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">${col('US AQI',ok?a:'—','',ab)}${col('PM2.5 · ЎЕМ',ok?s.pm25.toFixed(1):'—',' µg/m³',b)}</div>
  ${ok?`<div style="color:var(--muted)">Me‘yorga nisbatan: <b style="color:var(--ink)">×${ratio.toFixed(2)}</b> (ЎЕМ ${NORM})</div><div class="meter"><div style="width:${Math.min(100,ratio*50)}%;background:${b.c}"></div></div>`:''}
  ${Number.isFinite(s.pm10)?`<div>PM10: <b>${s.pm10} µg/m³</b></div>`:''}
  ${s.model?'<div style="color:var(--muted);font-size:11px;margin-top:6px">Bu yerda o‘lchov stansiyasi topilmadi — qiymat model (CAMS · Open-Meteo) bahosi.</div>':''}<div style="color:var(--muted);margin-top:7px;font-size:11px">Yangilangan: ${esc(s.time||'—')}</div>
- ${s.stale?'<div style="color:#f97316;font-size:11px;margin-top:4px">⚠ Ma‘lumot eskirgan (48 soatdan ortiq)</div>':''}${s.est&&Number.isFinite(s.pm25)?'<div style="color:var(--muted);font-size:11px;margin-top:4px">PM2.5 umumiy AQI dan taxminiy hisoblangan</div>':''}
+ ${s.stale?'<div style="color:#f97316;font-size:11px;margin-top:4px">⚠ Ma‘lumot eskirgan (48 soatdan ortiq)</div>':''}${s.est&&ok?'<div style="color:var(--muted);font-size:11px;margin-top:4px">PM2.5 umumiy AQI dan taxminiy hisoblangan</div>':''}
  ${s.url?`<div style="margin-top:5px;font-size:11px"><a href="${esc(s.url)}" target="_blank" rel="noopener">AQICN sahifasi ↗</a></div>`:''}`;
 }
 function render(){
@@ -324,20 +332,21 @@ function render(){
  vis.forEach(s=>{const m=L.marker([s.lat,s.lon],{icon:icon(s),riseOnHover:true,zIndexOffset:Number.isFinite(s.pm25)?Math.round(s.pm25):-100}).bindPopup(popup(s),{maxWidth:280}).addTo(layer);markerById[s.uid]=m;});
  const w=DATA.filter(s=>Number.isFinite(s.pm25)&&!s.stale&&!s.model);
  $('sCount').textContent=w.length;
- $('sAvg').textContent=w.length?Math.round(w.reduce((a,s)=>a+s.pm25,0)/w.length):'—';
+ $('sAvg').textContent=w.length?Math.round(w.reduce((a,s)=>a+s.pm25,0)/w.length):'—';$('sAvgN').textContent=w.length?'O‘rtacha µg/m³ · AQI '+aqiOf(w.reduce((a,s)=>a+s.pm25,0)/w.length):'O‘rtacha, µg/m³';
  const mx=w.reduce((a,s)=>!a||s.pm25>a.pm25?s:a,null);
- $('sMax').textContent=mx?Math.round(mx.pm25):'—';$('sMaxN').textContent=mx?'Eng yuqori · '+mx.name.split(',')[0]:'Eng yuqori';
- $('sOk').textContent=w.length?Math.round(w.filter(s=>s.pm25<=NORM).length/w.length*100)+'%':'—';
+ $('sMax').textContent=mx?Math.round(mx.pm25):'—';$('sMaxN').textContent=mx?'Eng yuqori · AQI '+aqiOf(mx.pm25)+' · '+mx.name.split(',')[0]:'Eng yuqori';
+ $('sOk').textContent=w.length?Math.round(w.filter(s=>s.pm25<=NORM).length/w.length*100)+'%':'—';$('sOkN').textContent=w.length?'ЎЕМ doirasida · AQI≤100: '+Math.round(w.filter(s=>aqiOf(s.pm25)<=100).length/w.length*100)+'%':'Me‘yor doirasida';
  const q=query.trim().toLowerCase();
  const rows=vis.filter(s=>!q||s.name.toLowerCase().includes(q)).sort((a,b)=>(Number.isFinite(b.pm25)?b.pm25:-1)-(Number.isFinite(a.pm25)?a.pm25:-1));
- $('list').innerHTML=rows.length?rows.map(s=>{const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25);
-  return `<div class="st" data-id="${s.uid}"><div class="bar4" style="background:${b.c}"></div><div><b>${esc(s.name)}</b><small>${b.n}</small></div><div class="v" style="color:${b.c}">${ok?Math.round(s.pm25):'—'}<small>${ok?'×'+(s.pm25/NORM).toFixed(1):''}</small></div></div>`}).join(''):'<p class="note">Stansiya topilmadi.</p>';
+ $('list').innerHTML=rows.length?rows.map(s=>{const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),a=ok?aqiOf(s.pm25):NaN,ab=aqiBand(a);
+  return `<div class="st" data-id="${s.uid}"><div class="bar4" style="background:linear-gradient(${ab.c} 50%,${b.c} 50%)"></div><div><b>${esc(s.name)}</b><small>${ab.n===b.n?b.n:ab.n+' / '+b.n}</small></div><div class="v">${ok?`<span style="color:${ab.c}">${a}</span><span style="color:var(--muted);font-weight:500"> · </span><span style="color:${b.c}">${Math.round(s.pm25)}</span>`:'—'}<small>AQI · µg/m³</small></div></div>`}).join(''):'<p class="note">Stansiya topilmadi.</p>';
 }
 $('list').addEventListener('click',e=>{const el=e.target.closest('.st');if(!el)return;const s=DATA.find(x=>String(x.uid)===el.dataset.id),m=markerById[el.dataset.id];
  if(s&&m){map.flyTo([s.lat,s.lon],11,{duration:.8});setTimeout(()=>m.openPopup(),850);}});
 $('q').addEventListener('input',e=>{query=e.target.value;render();});
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{document.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');filter=c.dataset.f;render();});
 $('refresh').onclick=load;
+$('expand').onclick=()=>document.querySelector('.panel').classList.toggle('big');
 $('home').onclick=()=>map.flyToBounds([[REGION.s,REGION.w],[REGION.n,REGION.e]],{...fitPad(),duration:.8});
 
 /* Eng yaqin stansiya */
@@ -368,8 +377,9 @@ $('locate').onclick=()=>{
 };
 
 /* Shkala (legenda) */
-$('bar').innerHTML=BANDS.map(b=>`<div style="flex:1;background:${b.c}"></div>`).join('');
-$('scale').innerHTML=BANDS.map(b=>`<div class="band"><i style="background:${b.c}"></i><span>${b.n}</span><small>${b.r}</small></div>`).join('');
+const rng=(B,i)=>i===B.length-1?B[i-1].max+'+':(i?B[i-1].max+1:0)+'–'+B[i].max;
+[['1',AQI_BANDS],['2',BANDS]].forEach(([k,B])=>{$('bar'+k).innerHTML=B.map(b=>`<div style="flex:1;background:${b.c}"></div>`).join('');
+ $('lg'+k).innerHTML=B.map((b,i)=>`<span title="${b.n}"><i style="background:${b.c}"></i>${rng(B,i)}</span>`).join('');});
 
 load();setInterval(load,REFRESH_MS);
 </script>

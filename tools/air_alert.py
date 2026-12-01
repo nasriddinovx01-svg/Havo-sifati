@@ -85,6 +85,18 @@ def km(lat1, lon1, lat2, lon2):
 
 
 NEIGHBOURS = ("tajikistan", "kazakhstan", "kyrgyzstan", "turkmenistan", "afghanistan")
+# towns over the border that sit close to ours: (lat0, lat1, lon0, lon1)
+FOREIGN_BOXES = [(40.15, 40.45, 69.45, 69.90),   # Xo‘jand, Tojikiston
+                 (38.40, 38.75, 68.60, 69.00)]   # Dushanbe
+# the station's own name, when it already names one of our towns
+ALIASES = {"фарғона": "Farg‘ona", "фергана": "Farg‘ona", "андижон": "Andijon",
+           "андижан": "Andijon", "наманган": "Namangan", "бухоро": "Buxoro",
+           "бухара": "Buxoro", "карши": "Qarshi", "қарши": "Qarshi",
+           "самарканд": "Samarqand", "самарқанд": "Samarqand", "джизак": "Jizzax",
+           "жиззах": "Jizzax", "гулистан": "Guliston", "гулистон": "Guliston",
+           "ургенч": "Urganch", "урганч": "Urganch", "термез": "Termiz",
+           "термиз": "Termiz", "нурафшон": "Nurafshon", "каракалпакстан": "Nukus",
+           "нукус": "Nukus", "navoiy": "Navoiy", "навои": "Navoiy"}
 
 
 def country_of(url):
@@ -106,12 +118,26 @@ def place(lat, lon, raw_name, url=""):
     low = raw_name.lower()
     if any(f in low for f in FOREIGN) or (KZ_LETTERS & set(low)):
         return None
+    if country != "uzbekistan":
+        for la0, la1, lo0, lo1 in FOREIGN_BOXES:
+            if la0 <= lat <= la1 and lo0 <= lon <= lo1:
+                return None
+
     best, best_d = None, 1e9
     for town, region, tlat, tlon in TOWNS:
         d = km(lat, lon, tlat, tlon)
         if d < best_d:
             best, best_d = (town, region), d
-    return best if best_d <= NEAR_KM else None
+    if best_d > NEAR_KM:
+        return None
+
+    # when the station names one of our towns itself, trust that name
+    for key, town in ALIASES.items():
+        if key in low:
+            for t, region, _, _ in TOWNS:
+                if t == town:
+                    return (t, region)
+    return best
 
 
 def band(v):

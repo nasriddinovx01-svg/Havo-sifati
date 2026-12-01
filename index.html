@@ -14,6 +14,8 @@
 body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif;overflow:hidden}
 #map{position:fixed;inset:0;background:var(--bg)}
 .leaflet-container{font-family:inherit}
+[data-theme=dark] .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.7)}
+[data-theme=light] .leaflet-tile-pane{filter:saturate(.85) brightness(1.02)}
 .glass{background:var(--glass);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:20px}
 .top{position:fixed;top:16px;left:16px;z-index:900;display:flex;align-items:center;gap:14px;padding:12px 16px}
 .logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#2dd4bf,#3b82f6);display:grid;place-items:center;font-size:19px;box-shadow:0 6px 18px -4px #2dd4bfaa}
@@ -131,11 +133,11 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const map=L.map('map',{zoomControl:false,minZoom:2,worldCopyJump:true,zoomSnap:.25});
 L.control.zoom({position:'bottomleft'}).addTo(map);
-const TILES={dark:'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',light:'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'};
+const OSM='https://tile.openstreetmap.org/{z}/{x}/{y}.png'; // API kalit talab qilmaydi
 let tile=null;
 function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('aq-theme',t)}catch(e){}
  if(tile)map.removeLayer(tile);
- tile=L.tileLayer(TILES[t],{subdomains:'abcd',maxZoom:18,attribution:'© OpenStreetMap · © CARTO · AQICN'}).addTo(map);tile.bringToBack();}
+ tile=L.tileLayer(OSM,{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · AQICN'}).addTo(map);tile.bringToBack();}
 let saved='dark';try{saved=localStorage.getItem('aq-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch(e){}
 setTheme(saved);
 $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');

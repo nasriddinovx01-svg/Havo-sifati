@@ -34,6 +34,8 @@ jobs:
       TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       CHAT: ${{ vars.TELEGRAM_CHAT_ID || '@kuzatuv_meteo' }}
       MENU_URL: https://nasriddinovx01-svg.github.io/Havo-sifati/menu/
+      # the Mini App link: it opens the same panel inside Telegram, under the bot's name
+      PANEL_LINK: https://t.me/OsmonMeteokuzatuvBot/panel
     steps:
       - name: Check secrets
         run: |
@@ -69,7 +71,7 @@ jobs:
       - name: Send the one-button panel
         if: ${{ inputs.single_button }}
         run: |
-          jq -n --arg chat "$CHAT" --arg u "$MENU_URL" '{
+          jq -n --arg chat "$CHAT" --arg u "$PANEL_LINK" '{
             chat_id: $chat,
             text: "🌦 Meteo Kuzatuv — barcha xaritalar bir joyda: havo sifati, yog‘in va qor, harorat, 3D globus.",
             disable_web_page_preview: true,

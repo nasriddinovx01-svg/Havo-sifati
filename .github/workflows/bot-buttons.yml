@@ -13,8 +13,16 @@ on:
         description: "Set the bot menu button (Mini App menu)"
         type: boolean
         default: true
+      single_button:
+        description: "Send a one-button panel (Telegram shows it as a blue button on the pinned bar)"
+        type: boolean
+        default: false
       pin_message_id:
         description: "Pin this message id in the channel (leave empty to pin the one just sent)"
+        required: false
+        default: ""
+      unpin_message_id:
+        description: "Unpin this message id first (for example an older panel)"
         required: false
         default: ""
 permissions: {contents: read}
@@ -56,6 +64,27 @@ jobs:
           | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- > sent.json
           jq '{ok, id: .result.message_id, error: .description}' sent.json
           jq -r '.result.message_id // empty' sent.json > sent_id.txt
+
+      # One inline button only: Telegram then repeats it as a blue button on the channel's pinned bar.
+      - name: Send the one-button panel
+        if: ${{ inputs.single_button }}
+        run: |
+          jq -n --arg chat "$CHAT" --arg u "$MENU_URL" '{
+            chat_id: $chat,
+            text: "🌦 Meteo Kuzatuv — barcha xaritalar bir joyda: havo sifati, yog‘in va qor, harorat, 3D globus.",
+            disable_web_page_preview: true,
+            reply_markup: {inline_keyboard: [[{text: "🗺️ Xaritalarni ochish", url: $u}]]}}' \
+          | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- > sent.json
+          jq '{ok, id: .result.message_id, error: .description}' sent.json
+          jq -r '.result.message_id // empty' sent.json > sent_id.txt
+
+      - name: Unpin an older panel
+        if: ${{ inputs.unpin_message_id != '' }}
+        continue-on-error: true
+        run: |
+          curl -sS "https://api.telegram.org/bot${TOKEN}/unpinChatMessage" \
+            --form-string "chat_id=${CHAT}" --form-string "message_id=${{ inputs.unpin_message_id }}" \
+            | jq '{ok, error: .description}'
 
       # Pins the panel at the top of the channel. The bot needs the "pin messages" admin right there.
       - name: Pin the panel in the channel

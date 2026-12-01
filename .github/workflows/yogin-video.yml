@@ -1,0 +1,56 @@
+name: Yogin-qor video
+# Builds the 3-hourly rain/snow video for Uzbekistan from the ECMWF IFS open data (0.25 deg ~ 25 km),
+# publishes it to the branch "havo-video" (shown by site/havo-sifati/index.html) and, if the Telegram
+# secrets are set, sends it to the chat.
+on:
+  schedule:
+    - cron: "40 8 * * *"      # 08:40 UTC = 13:40 Tashkent, after the 00 UTC run is published
+  workflow_dispatch:
+    inputs:
+      run_date:    { description: "Model run date YYYY-MM-DD (empty = today UTC)", required: false }
+      run_time:    { description: "Run time 0 or 12", required: false, default: "0" }
+      target_date: { description: "Day to draw YYYY-MM-DD (empty = run date + 2 days)", required: false }
+permissions: {contents: write}
+concurrency: {group: yogin-video, cancel-in-progress: false}
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libeccodes-dev libgeos-dev libproj-dev fonts-dejavu
+      - name: Python packages
+        run: pip install ecmwf-opendata xarray cfgrib eccodes matplotlib cartopy numpy
+      - name: Pick dates
+        run: |
+          RUN_DATE="${{ github.event.inputs.run_date }}"
+          [ -z "$RUN_DATE" ] && RUN_DATE=$(date -u +%F)
+          TARGET_DATE="${{ github.event.inputs.target_date }}"
+          [ -z "$TARGET_DATE" ] && TARGET_DATE=$(date -u -d "$RUN_DATE +2 days" +%F)
+          echo "RUN_DATE=$RUN_DATE" >> $GITHUB_ENV
+          echo "RUN_TIME=${{ github.event.inputs.run_time || '0' }}" >> $GITHUB_ENV
+          echo "TARGET_DATE=$TARGET_DATE" >> $GITHUB_ENV
+      - name: Build video
+        run: python tools/yogin_video.py
+      - name: Publish to branch havo-video
+        run: |
+          mkdir -p /tmp/hv && cp "ecmwf_uz_${TARGET_DATE}.mp4" /tmp/hv/latest.mp4
+          printf '{"run":"%s %02d UTC","target":"%s","built":"%s"}\n' "$RUN_DATE" "$RUN_TIME" "$TARGET_DATE" "$(date -u +%FT%TZ)" > /tmp/hv/meta.json
+          cd /tmp/hv && git init -q && git checkout -q -b havo-video && git add -A
+          git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "havo-sifati video $TARGET_DATE"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" havo-video
+          curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@havo-video/latest.mp4" >/dev/null || true
+          curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@havo-video/meta.json" >/dev/null || true
+      - name: Send to Telegram
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$TOKEN" ] || [ -z "$CHAT" ]; then echo "Telegram secrets not set, skipping"; exit 0; fi
+          curl -fsS "https://api.telegram.org/bot${TOKEN}/sendVideo" \
+            --form-string "chat_id=${CHAT}" \
+            --form-string "caption=Yog'in va qor, O'zbekiston, ${TARGET_DATE} (ECMWF IFS 25 km, 3 soat)" \
+            -F "video=@ecmwf_uz_${TARGET_DATE}.mp4" -F "supports_streaming=true" >/dev/null && echo sent

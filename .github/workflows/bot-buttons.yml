@@ -13,6 +13,10 @@ on:
         description: "Set the bot menu button (Mini App menu)"
         type: boolean
         default: true
+      pin_message_id:
+        description: "Pin this message id in the channel (leave empty to pin the one just sent)"
+        required: false
+        default: ""
 permissions: {contents: read}
 jobs:
   buttons:
@@ -49,4 +53,18 @@ jobs:
               [{text:"🌡️ Harorat prognozi",            url:"https://nasriddinovx01-svg.github.io/meteo-map/"}],
               [{text:"🌍 3D globus (ECMWF)",           url:"https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"}]
             ]}}' \
-          | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- | jq '{ok, error: .description}'
+          | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- > sent.json
+          jq '{ok, id: .result.message_id, error: .description}' sent.json
+          jq -r '.result.message_id // empty' sent.json > sent_id.txt
+
+      # Pins the panel at the top of the channel. The bot needs the "pin messages" admin right there.
+      - name: Pin the panel in the channel
+        continue-on-error: true
+        run: |
+          ID="${{ inputs.pin_message_id }}"
+          [ -z "$ID" ] && [ -f sent_id.txt ] && ID=$(cat sent_id.txt)
+          if [ -z "$ID" ]; then echo "nothing to pin"; exit 0; fi
+          echo "pinning message $ID in $CHAT"
+          curl -sS "https://api.telegram.org/bot${TOKEN}/pinChatMessage" \
+            --form-string "chat_id=${CHAT}" --form-string "message_id=${ID}" \
+            --form-string "disable_notification=true" | jq '{ok, error: .description}'

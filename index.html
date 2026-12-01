@@ -18,7 +18,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 [data-theme=light] .leaflet-tile-pane{filter:saturate(.85) brightness(1.02)}
 .glass{background:var(--glass);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border:1px solid var(--line);box-shadow:var(--shadow);border-radius:20px}
 .top{position:fixed;top:16px;left:16px;z-index:900;display:flex;align-items:center;gap:14px;padding:12px 16px}
-.logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#2dd4bf,#3b82f6);display:grid;place-items:center;font-size:19px;box-shadow:0 6px 18px -4px #2dd4bfaa}
+.logo{width:48px;height:48px;flex:none;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:transparent;box-shadow:0 4px 14px -4px #2dd4bf88}.logo img{display:block;width:100%;height:100%;object-fit:contain;border-radius:50%}
 .top h1{font-size:16px;margin:0;font-weight:800;letter-spacing:-.01em}.top p{margin:2px 0 0;font-size:11.5px;color:var(--muted)}
 .pill{font-size:11.5px;font-weight:600;padding:6px 11px;border-radius:99px;background:var(--glass2);border:1px solid var(--line);white-space:nowrap;display:flex;align-items:center;gap:7px}
 .pill i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 0 #22c55e88;animation:blink 2s infinite}
@@ -53,7 +53,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .leaflet-popup-content-wrapper{background:var(--glass);backdrop-filter:blur(16px);color:var(--ink);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
 .leaflet-popup-tip{background:var(--glass)}.leaflet-popup-content{margin:15px 16px;min-width:210px;font-size:12px}
 .leaflet-popup-content a{color:var(--accent)}.leaflet-container a.leaflet-popup-close-button{color:var(--muted)}
-.pt{font-weight:700;font-size:13.5px;margin-bottom:8px;padding-right:14px}.pv{font-size:32px;font-weight:800;letter-spacing:-.03em;line-height:1}.pv small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:0}
+.popup-brand{display:flex;align-items:center;gap:9px;margin:0 0 10px;padding-bottom:9px;border-bottom:1px solid var(--line)}.popup-brand img{width:38px;height:38px;object-fit:contain;border-radius:50%;flex:none}.popup-brand span{font-size:11px;line-height:1.35;color:var(--muted);font-weight:700;letter-spacing:.02em}.pt{font-weight:700;font-size:13.5px;margin-bottom:8px;padding-right:14px}.pv{font-size:32px;font-weight:800;letter-spacing:-.03em;line-height:1}.pv small{font-size:12px;color:var(--muted);font-weight:500;letter-spacing:0}
 .tag{display:inline-block;margin:8px 0;padding:3px 10px;border-radius:99px;font-weight:700;font-size:11px}
 .meter{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin:6px 0}.meter div{height:100%;border-radius:9px}
 .leaflet-bar a{background:var(--glass);color:var(--ink);border-color:var(--line);backdrop-filter:blur(10px)}
@@ -62,7 +62,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .dl{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:11px;padding:9px 12px;border:0;border-radius:11px;background:var(--accent);color:#04201f;font:700 12px Inter,sans-serif;cursor:pointer;transition:.15s}
 .dl:hover{filter:brightness(1.08)}.dl:disabled{opacity:.6;cursor:wait}
 @media(max-width:900px){
- .top{right:16px;top:10px;left:10px;right:10px;padding:10px 12px}.top .pill{display:none}.logo{width:32px;height:32px}.top p{display:none}
+ .top{right:16px;top:10px;left:10px;right:10px;padding:10px 12px}.top .pill{display:none}.logo{width:40px;height:40px}.top p{display:none}
  .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:46vh;transition:height .28s cubic-bezier(.3,.8,.3,1)}
  .panel.drag{transition:none}
  .panel[data-state=min]{height:74px}
@@ -79,7 +79,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 <div id="map"></div>
 
 <header class="top glass">
- <div class="logo">🌬️</div>
+ <div class="logo"><img src="logo.png" alt="Meteo Kuzatuv logosi"></div>
  <div style="flex:1"><h1>O‘zbekiston havo sifati</h1><p>PM2.5 · milliy me‘yor (ЎЕМ) bo‘yicha baholash</p></div>
  <div class="pill load" id="status"><i></i><span>Yuklanmoqda…</span></div>
  <button class="btn" id="home" title="Butun O‘zbekiston ko‘rinishi">🗺️ Umumiy</button>
@@ -320,7 +320,7 @@ function icon(s){
 }
 function popup(s){
  const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0;
- return `<div class="pt">${esc(s.name)}</div>
+ return `<div class="popup-brand"><img src="logo.png" alt="Meteo Kuzatuv"><span>METEO KUZATUV<br>REAL VAQTDA JONLI KUZATUVLAR</span></div><div class="pt">${esc(s.name)}</div>
  <div class="pv" style="color:${b.c}">${ok?s.pm25.toFixed(1):'—'} <small>µg/m³ PM2.5</small></div>
  <span class="tag" style="background:${b.c};color:${b.t}">${b.n}</span>
  ${ok?`<div style="color:var(--muted)">Me‘yorga nisbatan: <b style="color:var(--ink)">×${ratio.toFixed(2)}</b> (ЎЕМ ${NORM})</div><div class="meter"><div style="width:${Math.min(100,ratio*50)}%;background:${b.c}"></div></div>`:''}
@@ -403,6 +403,7 @@ async function savePopupImage(s,btn){
   const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0;
   const W=640,P=36,IW=W-P*2,SC=2,F='Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif';
   const cv=document.createElement('canvas'),c=cv.getContext('2d');
+  const logoImg=new Image();logoImg.src='logo.png';try{await logoImg.decode();}catch(e){}
   const now=new Date(),pad=n=>String(n).padStart(2,'0');
   const stamp=`${pad(now.getDate())}.${pad(now.getMonth()+1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const notes=[];
@@ -416,9 +417,9 @@ async function savePopupImage(s,btn){
    const runs=(arr,z,lh)=>{let x=P;arr.forEach(([t,w,col])=>{font(w,z);if(draw){c.fillStyle=col;c.fillText(t,x,y);}x+=c.measureText(t).width;});y+=lh;};
    y=8+26;
    // marka
-   if(draw){const g=c.createLinearGradient(P,y,P+26,y+26);g.addColorStop(0,'#2dd4bf');g.addColorStop(1,'#3b82f6');c.fillStyle=g;rrect(c,P,y,26,26,8);c.fill();
-    c.fillStyle='#fff';rrect(c,P+7,y+8,12,2.4,1.2);c.fill();rrect(c,P+7,y+12,9,2.4,1.2);c.fill();rrect(c,P+7,y+16,12,2.4,1.2);c.fill();}
-   font(600,14);if(draw){c.fillStyle=C.muted;c.fillText('O‘zbekiston havo sifati · PM2.5',P+36,y+6);}
+   if(draw){if(logoImg.complete&&logoImg.naturalWidth){c.save();c.beginPath();c.arc(P+13,y+13,13,0,Math.PI*2);c.clip();c.drawImage(logoImg,P,y,26,26);c.restore();}
+    else{const g=c.createLinearGradient(P,y,P+26,y+26);g.addColorStop(0,'#2dd4bf');g.addColorStop(1,'#3b82f6');c.fillStyle=g;rrect(c,P,y,26,26,8);c.fill();}}
+   font(600,14);if(draw){c.fillStyle=C.muted;c.fillText('METEO KUZATUV · PM2.5',P+36,y+6);}
    y+=26+22;
    // stansiya nomi
    para(s.name||'Stansiya',800,30,C.ink,38,2);y+=8;

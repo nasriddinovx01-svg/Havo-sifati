@@ -101,7 +101,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
   <div id="list"></div>
 
   <p class="note">Shkala PM2.5 konsentratsiyasi (µg/m³) bo‘yicha tuzilgan: <b>35</b> — yangi milliy sifat standarti, <b>60</b> — O‘zgidromet qo‘llaydigan chegaraviy me‘yor (ЎЕМ). Yuqoridagi pog‘ona ЎЕМ ning karrali oshishiga mos. Chegaralarni kodning <code>BANDS</code> ro‘yxatida o‘zgartirish mumkin.</p>
-  <p class="note">Manba: AQICN (World Air Quality Index). AQI qiymatlari PM2.5 konsentratsiyasiga qayta hisoblangan; bu xarita O‘zgidrometning rasmiy bahosi emas. Yangilanish: har 10 daqiqada. Punktir chegarali pinlar — o‘lchov stansiyasi bo‘lmagan joylar uchun model (Open-Meteo/CAMS) bahosi; statistikaga kirmaydi.</p>
+  <p class="note">Manba: AQICN (World Air Quality Index) va o‘lchovlarni taqdim etgan agentliklar (O‘zgidromet va boshqalar; har bir stansiya sahifasida ko‘rsatilgan). AQI qiymatlari PM2.5 konsentratsiyasiga qayta hisoblangan; bu xarita O‘zgidrometning rasmiy bahosi emas. Yangilanish: har 10 daqiqada. Punktir chegarali pinlar — o‘lchov stansiyasi bo‘lmagan joylar uchun model (Open-Meteo/CAMS) bahosi; statistikaga kirmaydi.</p>
  </div>
 </aside>
 
@@ -215,12 +215,19 @@ const fp=uid=>/^\d+$/.test(String(uid))?'@'+uid:uid; // "A12345" kabi ID lar uch
 // Viloyat markazlari va yirik shaharlar: har biri uchun eng yaqin stansiya so'raladi (geo: API)
 const CITIES=[[41.31,69.28],[39.65,66.96],[39.77,64.42],[40.78,72.34],[41.0,71.67],[40.38,71.78],[42.46,59.61],[41.55,60.63],[38.86,65.79],[37.22,67.28],[40.1,65.37],[40.12,67.84],[40.49,68.78],[41.03,69.36],[41.38,60.36],[40.53,70.94],[40.47,71.72],[41.47,69.58],[41.02,70.14],[41.57,64.2],[39.06,66.83],[39.9,66.26],[38.27,67.9],[40.85,69.6],[40.22,69.27],[41.55,69.77]];
 const KEYWORDS=['uzbekistan','uzhydromet','tashkent','samarkand','bukhara','andijan','fergana','namangan','nukus','urgench','karshi','termez'];
+let ORDER='sw'; // latlng tartibi: 'sw' = janub,g‘arb,shimol,sharq · 'nw' = shimol,g‘arb,janub,sharq (avtomatik aniqlanadi)
 function tiles(){const out=[],la0=REGION.s,la1=REGION.n,lo0=REGION.w,lo1=REGION.e,nr=4,nc=6;
  for(let i=0;i<nr;i++)for(let j=0;j<nc;j++){
   const a=la0+(la1-la0)*i/nr,b=la0+(la1-la0)*(i+1)/nr,c=lo0+(lo1-lo0)*j/nc,d=lo0+(lo1-lo0)*(j+1)/nc;
-  out.push(`${a.toFixed(2)},${c.toFixed(2)},${b.toFixed(2)},${d.toFixed(2)}`);}
+  out.push(ORDER==='nw'?`${b.toFixed(2)},${c.toFixed(2)},${a.toFixed(2)},${d.toFixed(2)}`:`${a.toFixed(2)},${c.toFixed(2)},${b.toFixed(2)},${d.toFixed(2)}`);}
  return out;}
+async function pickOrder(){ // Toshkent atrofida ikkala tartibni sinab, qaysi biri stansiya qaytarishini tanlaydi
+ const f=(a,b,c,d)=>api(`/map/bounds/?latlng=${a},${b},${c},${d}`,1).then(j=>j.status==='ok'&&Array.isArray(j.data)?j.data.length:-1).catch(()=>-1);
+ const [x,y]=await Promise.all([f(41.0,69.0,41.6,69.6),f(41.6,69.0,41.0,69.6)]);
+ ORDER=y>x?'nw':'sw';
+}
 async function listStations(onPart){
+ await pickOrder();
  const found=new Map();
  const add=(uid,lat,lon,name,aqi,time,ex)=>{lat=+lat;lon=+lon;if(uid==null||!Number.isFinite(lat)||!Number.isFinite(lon))return;
   const o=found.get(uid);if(o){if(!o.name&&name)o.name=name;if(ex&&!o.ex)o.ex=ex;return;}
@@ -288,7 +295,7 @@ async function load(){
   });
   applyModel();render();
   const st=DATA.filter(s=>!s.model),w=st.filter(s=>Number.isFinite(s.pm25)&&!s.stale).length;
-  $('diag').textContent=`Stansiyalar: ${st.length} (topildi ${raw}) · PM2.5 bor: ${w} · model nuqtalar: ${DATA.length-st.length} · feed xatosi: ${fails} · so‘rovlar OK: hudud ${ok.b}/${tiles().length}, qidiruv ${ok.s}/${KEYWORDS.length}, geo ${ok.g}/13 · HTTP ${JSON.stringify(ST)}${API_ERR?' · API xabari: '+API_ERR:''}`;
+  $('diag').textContent=`Stansiyalar: ${st.length} (topildi ${raw}) · PM2.5 bor: ${w} · model nuqtalar: ${DATA.length-st.length} · feed xatosi: ${fails} · so‘rovlar OK: hudud(${ORDER}) ${ok.b}/${tiles().length}, qidiruv ${ok.s}/${KEYWORDS.length}, geo ${ok.g}/13 · HTTP ${JSON.stringify(ST)}${API_ERR?' · API xabari: '+API_ERR:''}`;
   setStatus(st.length?'Yangilandi · '+new Date().toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'}):'AQICN stansiyalari topilmadi — model ko‘rsatilmoqda','' );
  }catch(e){setStatus('Xatolik: '+e.message,'err');}
  finally{busy=false;}

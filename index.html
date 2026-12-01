@@ -71,7 +71,7 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
 }).addTo(map);
 const API_TOKEN = 'a4f92ded2a197329c9ac064ca1aa69b60b9ffef7';
 let markers=[], refreshTimer=null, busy=false;
-const bounds='37.0,55.9,45.7,73.2'; // janub, g‘arb, shimol, sharq
+const bounds='45.7,55.9,37.0,73.2'; // shimol, g‘arb, janub, sharq (AQICN tartibi)
 const $=id=>document.getElementById(id);
 function color(v){
  if(!Number.isFinite(v))return '#778899';

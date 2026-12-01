@@ -24,7 +24,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .pill i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 0 #22c55e88;animation:blink 2s infinite}
 .pill.err i{background:#ef4444}.pill.load i{background:#eab308}
 @keyframes blink{70%{box-shadow:0 0 0 7px #22c55e00}100%{box-shadow:0 0 0 0 #22c55e00}}
-.panel{position:fixed;top:16px;right:16px;bottom:16px;width:300px;transition:height .2s;z-index:900;display:flex;flex-direction:column;overflow:hidden}
+.panel{position:fixed;top:16px;right:16px;bottom:16px;width:340px;transition:height .2s;z-index:900;display:flex;flex-direction:column;overflow:hidden}
 .ph{padding:16px 16px 12px;display:flex;gap:8px;align-items:center;justify-content:space-between}
 .ph h2{margin:0;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
 .btn{border:1px solid var(--line);background:var(--glass2);color:var(--ink);border-radius:11px;padding:8px 11px;font:600 12px Inter,sans-serif;cursor:pointer;transition:.15s}
@@ -64,7 +64,7 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .leaflet-control-attribution{background:var(--glass)!important;color:var(--muted)!important;font-size:10px;border-radius:10px 0 0 0}.leaflet-control-attribution a{color:var(--muted)!important}
 @media(max-width:900px){
  .top{right:16px;top:10px;left:10px;right:10px;padding:10px 12px}.top .pill{display:none}.logo{width:32px;height:32px}.top p{display:none}
- .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:22vh}.panel.big{height:72vh}#expand{display:inline-block}
+ .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:34vh}.panel.big{height:72vh}#expand{display:inline-block}
 }
 </style>
 </head>
@@ -148,7 +148,7 @@ function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.s
 let saved='dark';try{saved=localStorage.getItem('aq-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch(e){}
 setTheme(saved);
 $('theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
-const fitPad=()=>innerWidth>900?{paddingTopLeft:[30,80],paddingBottomRight:[330,30]}:{paddingTopLeft:[10,70],paddingBottomRight:[10,innerHeight*.27]};
+const fitPad=()=>innerWidth>900?{paddingTopLeft:[30,80],paddingBottomRight:[370,30]}:{paddingTopLeft:[10,70],paddingBottomRight:[10,innerHeight*.40]};
 const UZB_BOUNDS=[[37.1,55.9],[45.6,73.2]];
 map.fitBounds(UZB_BOUNDS,fitPad());
 

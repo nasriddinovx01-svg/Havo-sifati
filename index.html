@@ -194,20 +194,19 @@ const bandOf=v=>Number.isFinite(v)?BANDS.find(b=>v<=b.max):NONE;
 /* ================= MA'LUMOT YUKLASH ================= */
 let API_ERR='';
 const ST={};let inflight=0;const waitq=[];
-const slot=()=>new Promise(r=>{const go=()=>{inflight++;r();};inflight<3?go():waitq.push(go);});
+const slot=()=>new Promise(r=>{const go=()=>{inflight++;r();};inflight<6?go():waitq.push(go);});
 const free=()=>{inflight--;const n=waitq.shift();if(n)n();};
-async function api(path,tries=3){ // so'rovlarni navbatga qo'yadi: bir vaqtda ko'p so'rov kvotani to'ldirib, faqat birinchisi (Toshkent) o'tib qolmasin
+async function api(path,tries=2){ // so'rovlarni navbatga qo'yadi: bir vaqtda ko'p so'rov kvotani to'ldirib, faqat birinchisi (Toshkent) o'tib qolmasin
  await slot();
  try{
-  await new Promise(r=>setTimeout(r,120)); // so'rovlar orasida kichik pauza
   for(let i=0;i<tries;i++){
    try{
-    const j=await fetch('https://api.waqi.info'+path+(path.includes('?')?'&':'?')+'token='+TOKEN,{cache:'no-store'}).then(r=>{ST[r.status]=(ST[r.status]||0)+1;return r.json();});
+    const j=await fetch('https://api.waqi.info'+path+(path.includes('?')?'&':'?')+'token='+TOKEN,{cache:'no-store',signal:AbortSignal.timeout?AbortSignal.timeout(8000):undefined}).then(r=>{ST[r.status]=(ST[r.status]||0)+1;return r.json();});
     if(j.status==='ok')return j;
     API_ERR=typeof j.data==='string'?j.data:(j.data?.message||JSON.stringify(j.data));
     if(!/quota|limit|too many/i.test(API_ERR))return j;
    }catch(e){API_ERR='tarmoq xatosi';ST.xato=(ST.xato||0)+1;}
-   await new Promise(r=>setTimeout(r,700*(i+1)));
+   await new Promise(r=>setTimeout(r,400*(i+1)));
   }
   return {status:'error',data:API_ERR};
  }finally{free();}
@@ -215,32 +214,34 @@ async function api(path,tries=3){ // so'rovlarni navbatga qo'yadi: bir vaqtda ko
 const fp=uid=>/^\d+$/.test(String(uid))?'@'+uid:uid; // "A12345" kabi ID lar uchun @ kerak emas
 // Viloyat markazlari va yirik shaharlar: har biri uchun eng yaqin stansiya so'raladi (geo: API)
 const CITIES=[[41.31,69.28],[39.65,66.96],[39.77,64.42],[40.78,72.34],[41.0,71.67],[40.38,71.78],[42.46,59.61],[41.55,60.63],[38.86,65.79],[37.22,67.28],[40.1,65.37],[40.12,67.84],[40.49,68.78],[41.03,69.36],[41.38,60.36],[40.53,70.94],[40.47,71.72],[41.47,69.58],[41.02,70.14],[41.57,64.2],[39.06,66.83],[39.9,66.26],[38.27,67.9],[40.85,69.6],[40.22,69.27],[41.55,69.77]];
-const KEYWORDS=['uzbekistan','uzhydromet','tashkent','samarkand','samarqand','bukhara','andijan','fergana','namangan','nukus','urgench','karshi','termez','navoi','jizzakh','gulistan','kokand','khiva','chirchik','angren','Karakalpakstan','Khorezm','Kashkadarya','Surkhandarya','Тошкент','Самарканд','Бухоро','Андижон','Наманган','Фарғона'];
+const KEYWORDS=['uzbekistan','uzhydromet','tashkent','samarkand','bukhara','andijan','fergana','namangan','nukus','urgench','karshi','termez'];
 function tiles(){const out=[],la0=REGION.s,la1=REGION.n,lo0=REGION.w,lo1=REGION.e,nr=4,nc=6;
  for(let i=0;i<nr;i++)for(let j=0;j<nc;j++){
   const a=la0+(la1-la0)*i/nr,b=la0+(la1-la0)*(i+1)/nr,c=lo0+(lo1-lo0)*j/nc,d=lo0+(lo1-lo0)*(j+1)/nc;
   out.push(`${a.toFixed(2)},${c.toFixed(2)},${b.toFixed(2)},${d.toFixed(2)}`);}
  return out;}
-async function listStations(){
+async function listStations(onPart){
  const found=new Map();
  const add=(uid,lat,lon,name,aqi,time,ex)=>{lat=+lat;lon=+lon;if(uid==null||!Number.isFinite(lat)||!Number.isFinite(lon))return;
   const o=found.get(uid);if(o){if(!o.name&&name)o.name=name;if(ex&&!o.ex)o.ex=ex;return;}
   found.set(uid,{uid,lat,lon,name:name||'',aqi:parseFloat(aqi),time:time||'',ex});};
+ const pick=()=>[...found.values()].filter(s=>inside(s.lon,s.lat)||UZ_NAME.test(s.name));
+ let t0=0;const part=()=>{if(!onPart||Date.now()-t0<1200)return;t0=Date.now();onPart(pick());};
+ const run=p=>p.catch(()=>{}).then(part);
  const ok={g:0,b:0,s:0};
  const bounds=async t=>{let j=await api('/map/bounds/?networks=all&latlng='+t,1);if(j.status!=='ok')j=await api('/map/bounds/?latlng='+t);
   if(j.status==='ok'&&Array.isArray(j.data)){ok.b++;j.data.forEach(s=>add(s.uid,s.lat,s.lon,s.station?.name,s.aqi,s.station?.time));}};
  const jobs=[
-  ...CITIES.map(([la,lo])=>api(`/feed/geo:${la};${lo}/`).then(j=>{if(j.status!=='ok'||typeof j.data!=='object')return;ok.g++;const d=j.data,g=d.city?.geo||[];
-    add(d.idx,g[0],g[1],d.city?.name,d.aqi,d.time?.s,{pm25:toConc(+d.iaqi?.pm25?.v,BP25),pm10:toConc(+d.iaqi?.pm10?.v,BP10),time:d.time?.s,iso:d.time?.iso,url:d.city?.url});}).catch(()=>{})),
-  ...tiles().map(t=>bounds(t).catch(()=>{})),
-  ...KEYWORDS.map(k=>api('/v2/search/?keyword='+encodeURIComponent(k)).then(j=>{if(j.status==='ok'){ok.s++;j.data.forEach(s=>add(s.uid,s.station?.geo?.[0],s.station?.geo?.[1],s.station?.name,s.aqi,s.time?.stime));}}).catch(()=>{}))
+  ...tiles().map(t=>run(bounds(t))),
+  ...CITIES.slice(0,13).map(([la,lo])=>run(api(`/feed/geo:${la};${lo}/`).then(j=>{if(j.status!=='ok'||typeof j.data!=='object')return;ok.g++;const d=j.data,g=d.city?.geo||[];
+    add(d.idx,g[0],g[1],d.city?.name,d.aqi,d.time?.s,{pm25:toConc(+d.iaqi?.pm25?.v,BP25),pm10:toConc(+d.iaqi?.pm10?.v,BP10),time:d.time?.s,iso:d.time?.iso,url:d.city?.url});}))),
+  ...KEYWORDS.map(k=>run(api('/v2/search/?keyword='+encodeURIComponent(k)).then(j=>{if(j.status==='ok'){ok.s++;j.data.forEach(s=>add(s.uid,s.station?.geo?.[0],s.station?.geo?.[1],s.station?.name,s.aqi,s.time?.stime));}})))
  ];
  await Promise.all(jobs);
- try{JSON.parse(localStorage.getItem('aq-cache')||'[]').forEach(c=>add(c.uid,c.lat,c.lon,c.name,c.aqi,c.time));}catch(e){}
- const all=[...found.values()],list=all.filter(s=>inside(s.lon,s.lat)||UZ_NAME.test(s.name));
- console.info('AQICN: jami',all.length,'| O‘zbekiston ichida',list.length,'| chetda qolganlar:',all.filter(s=>!list.includes(s)).map(s=>s.name));
- try{localStorage.setItem('aq-cache',JSON.stringify(list.map(s=>({uid:s.uid,lat:s.lat,lon:s.lon,name:s.name,aqi:s.aqi,time:s.time}))));}catch(e){}
- return {list,raw:all.length,ok};
+ try{JSON.parse(localStorage.getItem('aq-cache')||'[]').forEach(c=>add(c.uid,c.lat,c.lon,c.name));}catch(e){} // faqat joylashuv/nom (qiymatlar saqlanmaydi)
+ const list=pick();
+ try{localStorage.setItem('aq-cache',JSON.stringify(list.map(s=>({uid:s.uid,lat:s.lat,lon:s.lon,name:s.name}))));}catch(e){}
+ return {list,raw:found.size,ok};
 }
 async function pool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const k=i++;await fn(items[k],k);}}));}
 
@@ -249,29 +250,30 @@ function setStatus(txt,cls=''){const s=$('status');s.className='pill '+cls;s.que
 const ageH=t=>{const d=new Date(t);return isNaN(d)?0:(Date.now()-d)/36e5;};
 const clean=n=>{n=String(n||'Stansiya').replace(/,?\s*(Uzbekistan|O‘zbekiston|Узбекистан)\s*$/i,'');if(n.includes(':'))n=n.split(':')[0];return n.length>60?n.slice(0,57)+'…':n;};
 const MODEL_CITIES=[['Toshkent',41.31,69.28],['Samarqand',39.65,66.96],['Buxoro',39.77,64.42],['Andijon',40.78,72.34],['Namangan',41.0,71.67],['Farg‘ona',40.38,71.78],['Nukus',42.46,59.61],['Urganch',41.55,60.63],['Qarshi',38.86,65.79],['Termiz',37.22,67.28],['Navoiy',40.1,65.37],['Jizzax',40.12,67.84],['Guliston',40.49,68.78],['Xiva',41.38,60.36],['Qo‘qon',40.53,70.94],['Chirchiq',41.47,69.58],['Angren',41.02,70.14],['Shahrisabz',39.06,66.83],['Zarafshon',41.57,64.2]];
-async function refreshModel(){
- DATA=DATA.filter(s=>!s.model);
- const need=MODEL_CITIES.filter(c=>!DATA.some(s=>Number.isFinite(s.pm25)&&km(c[1],c[2],s.lat,s.lon)<30));
- if(!need.length)return;
+let MODEL=[];
+async function fetchModel(){
  try{
-  const r=await getJSON('https://air-quality-api.open-meteo.com/v1/air-quality?latitude='+need.map(c=>c[1]).join(',')+'&longitude='+need.map(c=>c[2]).join(',')+'&current=pm2_5,pm10&timezone=auto',12000);
-  (Array.isArray(r)?r:[r]).forEach((d,i)=>{const c=need[i],v=d?.current?.pm2_5;if(!c||!Number.isFinite(v))return;
-   DATA.push({uid:'m'+i,lat:c[1],lon:c[2],name:c[0]+' (model)',pm25:+v.toFixed(1),pm10:Number.isFinite(d.current.pm10)?Math.round(d.current.pm10):NaN,est:false,model:true,stale:false,time:(d.current.time||'').replace('T',' '),url:''});});
+  const r=await getJSON('https://air-quality-api.open-meteo.com/v1/air-quality?latitude='+MODEL_CITIES.map(c=>c[1]).join(',')+'&longitude='+MODEL_CITIES.map(c=>c[2]).join(',')+'&current=pm2_5,pm10&timezone=auto',10000);
+  MODEL=(Array.isArray(r)?r:[r]).map((d,i)=>{const c=MODEL_CITIES[i],v=d?.current?.pm2_5;if(!c||!Number.isFinite(v))return null;
+   return {uid:'m'+i,lat:c[1],lon:c[2],name:c[0]+' (model)',pm25:+v.toFixed(1),pm10:Number.isFinite(d.current.pm10)?Math.round(d.current.pm10):NaN,est:false,model:true,stale:false,time:(d.current.time||'').replace('T',' '),url:''};}).filter(Boolean);
  }catch(e){}
 }
+function applyModel(){ // stansiyasi (30 km ichida) bor joyga model qo'yilmaydi
+ const base=DATA.filter(s=>!s.model);
+ DATA=base.concat(MODEL.filter(m=>!base.some(s=>Number.isFinite(s.pm25)&&km(m.lat,m.lon,s.lat,s.lon)<30)).map(m=>({...m})));
+}
+const mk=s=>s.ex?({...s,name:clean(s.name),pm25:s.ex.pm25,pm10:s.ex.pm10,est:false,stale:ageH(s.ex.iso||s.ex.time)>MAX_AGE_H,time:s.ex.time||s.time,url:s.ex.url||''})
+ :({...s,name:clean(s.name),pm25:toConc(s.aqi,BP25),pm10:NaN,est:true,stale:ageH(s.time)>MAX_AGE_H,url:''});
 async function load(){
  if(busy)return;busy=true;for(const k in ST)delete ST[k];setStatus('Yuklanmoqda…','load');
  try{
   if(!POLYS.length)await loadBorder();
-  const {list,raw,ok}=await listStations();
-  if(!list.length)throw new Error('O‘zbekiston stansiyalari topilmadi'+(API_ERR?' ('+API_ERR+')':''));
-  // 1-bosqich: ro'yxatdagi AQI dan darhol chizamiz (feed xatosi stansiyani yo'qotmaydi)
-  DATA=list.map(s=>s.ex?({...s,name:clean(s.name),pm25:s.ex.pm25,pm10:s.ex.pm10,est:false,stale:ageH(s.ex.iso||s.ex.time)>MAX_AGE_H,time:s.ex.time||s.time,url:s.ex.url||''})
-   :({...s,name:clean(s.name),pm25:toConc(s.aqi,BP25),pm10:NaN,est:true,stale:ageH(s.time)>MAX_AGE_H,url:''}));
-  render();await refreshModel();render();
-  // 2-bosqich: har bir stansiyaning aniq PM2.5/PM10 qiymati
-  let done=0,fails=0;const todo=DATA.filter(s=>s.est);
-  await pool(todo,8,async s=>{
+  await fetchModel();applyModel();render(); // 1) darhol butun O‘zbekiston bo‘yicha (model) ko‘rsatiladi
+  setStatus('Stansiyalar qidirilmoqda…','load');
+  const {list,raw,ok}=await listStations(part=>{DATA=part.map(mk);applyModel();render();}); // 2) topilgan sari chiziladi
+  DATA=list.map(mk);applyModel();render();
+  let done=0,fails=0;const todo=DATA.filter(s=>s.est&&!s.model); // 3) aniq PM2.5/PM10
+  await pool(todo,6,async s=>{
    try{
     const j=await api('/feed/'+fp(s.uid)+'/');
     if(j.status!=='ok'||typeof j.data!=='object')throw 0;
@@ -284,11 +286,11 @@ async function load(){
    }catch(e){fails++;}
    setStatus(`Aniqlashtirilmoqda ${++done}/${todo.length}`,'load');
   });
-  await refreshModel();render();
-  const w=DATA.filter(s=>Number.isFinite(s.pm25)&&!s.stale&&!s.model).length;
-  $('diag').textContent=`Topildi: ${raw} · O‘zbekistonda: ${DATA.length} · PM2.5 bor: ${w} · eskirgan: ${DATA.filter(s=>s.stale).length} · feed xatosi: ${fails} · so‘rovlar OK: hudud ${ok.b}/${tiles().length}, qidiruv ${ok.s}/${KEYWORDS.length}, geo ${ok.g}/${CITIES.length} · HTTP ${JSON.stringify(ST)} · model: ${DATA.filter(s=>s.model).length}${API_ERR?' · API xabari: '+API_ERR:''}`;
-  setStatus('Yangilandi · '+new Date().toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'}));
- }catch(e){setStatus('Xatolik: '+e.message,'err');$('list').innerHTML='<p class="note">Ma’lumot olinmadi. Token yoki internetni tekshirib, qayta urinib ko‘ring.</p>';}
+  applyModel();render();
+  const st=DATA.filter(s=>!s.model),w=st.filter(s=>Number.isFinite(s.pm25)&&!s.stale).length;
+  $('diag').textContent=`Stansiyalar: ${st.length} (topildi ${raw}) · PM2.5 bor: ${w} · model nuqtalar: ${DATA.length-st.length} · feed xatosi: ${fails} · so‘rovlar OK: hudud ${ok.b}/${tiles().length}, qidiruv ${ok.s}/${KEYWORDS.length}, geo ${ok.g}/13 · HTTP ${JSON.stringify(ST)}${API_ERR?' · API xabari: '+API_ERR:''}`;
+  setStatus(st.length?'Yangilandi · '+new Date().toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'}):'AQICN stansiyalari topilmadi — model ko‘rsatilmoqda','' );
+ }catch(e){setStatus('Xatolik: '+e.message,'err');}
  finally{busy=false;}
 }
 

@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Watches PM2.5 over Uzbekistan (AQICN) and posts a readable warning to the channel
+when stations go above the national limit. Same data and the same scale as the map at
+https://nasriddinovx01-svg.github.io/Havo-sifati/ .
+
+Environment: TELEGRAM_BOT_TOKEN, CHAT (channel), AQICN_TOKEN, STATE_IN, STATE_OUT.
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+AQICN = os.environ.get("AQICN_TOKEN", "a4f92ded2a197329c9ac064ca1aa69b60b9ffef7")
+TG = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+CHAT = os.environ.get("CHAT", "@kuzatuv_meteo")
+PANEL = os.environ.get("PANEL_LINK", "https://t.me/OsmonMeteokuzatuvBot/panel")
+STATE_IN = os.environ.get("STATE_IN", "state.json")
+STATE_OUT = os.environ.get("STATE_OUT", "state_out.json")
+DRY_RUN = os.environ.get("DRY_RUN", "") == "true"
+
+NORM = 60.0          # the limit O'zgidromet uses (ЎЕМ), µg/m³
+ALERT_FROM = 61.0    # post only above the limit
+COOLDOWN_H = 6.0     # do not repeat the same level more often than this
+MAX_AGE_H = 12.0     # ignore readings older than this
+TASHKENT = timezone(timedelta(hours=5))
+
+# PM2.5 scale of the site: upper edge, emoji, name
+BANDS = [(35, "🟢", "Yaxshi"), (60, "🟡", "O‘rtacha"), (120, "🟠", "Sezgirlar uchun zararli"),
+         (180, "🔴", "Zararli"), (300, "🟣", "Juda zararli"), (10 ** 9, "🟤", "Xavfli")]
+# US EPA breakpoints, used backwards to turn an AQI back into µg/m³
+BP25 = [(0, 12, 0, 50), (12.1, 35.4, 51, 100), (35.5, 55.4, 101, 150), (55.5, 150.4, 151, 200),
+        (150.5, 250.4, 201, 300), (250.5, 350.4, 301, 400), (350.5, 500.4, 401, 500)]
+# Uzbekistan, split into tiles so one request does not hit the station limit
+LAT0, LON0, LAT1, LON1 = 37.1, 55.9, 45.6, 73.2
+
+
+def band(v):
+    for top, emoji, name in BANDS:
+        if v <= top:
+            return emoji, name
+    return BANDS[-1][1], BANDS[-1][2]
+
+
+def to_conc(aqi):
+    """AQI -> µg/m³."""
+    try:
+        aqi = float(aqi)
+    except (TypeError, ValueError):
+        return None
+    for cl, ch, al, ah in BP25:
+        if aqi <= ah:
+            return round(cl + (aqi - al) * (ch - cl) / (ah - al), 1)
+    return None
+
+
+def get(url, timeout=25):
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                return json.load(r)
+        except Exception as e:
+            print("  request failed:", e, file=sys.stderr)
+            time.sleep(3 * (attempt + 1))
+    return {}
+
+
+def api(path):
+    sep = "&" if "?" in path else "?"
+    return get("https://api.waqi.info" + path + sep + "token=" + AQICN)
+
+
+def collect():
+    """Every station inside Uzbekistan, with its PM2.5 in µg/m³."""
+    found = {}
+    rows, cols = 4, 6
+    for i in range(rows):
+        for j in range(cols):
+            la0 = LAT0 + (LAT1 - LAT0) * i / rows
+            la1 = LAT0 + (LAT1 - LAT0) * (i + 1) / rows
+            lo0 = LON0 + (LON1 - LON0) * j / cols
+            lo1 = LON0 + (LON1 - LON0) * (j + 1) / cols
+            j_ = api("/map/bounds/?networks=all&latlng=%.3f,%.3f,%.3f,%.3f" % (la0, lo0, la1, lo1))
+            if j_.get("status") != "ok":
+                continue
+            for s in j_.get("data", []):
+                uid = s.get("uid")
+                if uid is not None and uid not in found:
+                    found[uid] = s
+    print("stations found:", len(found))
+
+    out = []
+    for uid, s in found.items():
+        d = api("/feed/@%s/" % uid).get("data")
+        if not isinstance(d, dict):
+            continue
+        iaqi = d.get("iaqi") or {}
+        pm = to_conc((iaqi.get("pm25") or {}).get("v"))
+        if pm is None and d.get("dominentpol") == "pm25":
+            pm = to_conc(d.get("aqi"))
+        if pm is None:
+            continue
+        iso = (d.get("time") or {}).get("iso") or ""
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds() / 3600
+        except Exception:
+            age = 0.0
+        if age > MAX_AGE_H:
+            continue
+        geo = (d.get("city") or {}).get("geo") or [None, None]
+        try:
+            lat, lon = float(geo[0]), float(geo[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not (LAT0 <= lat <= LAT1 and LON0 <= lon <= LON1):
+            continue
+        name = ((d.get("city") or {}).get("name") or "").split(",")[0].strip()
+        out.append({"name": name or "Nomsiz stansiya", "pm": pm})
+    return out
+
+
+def compose(bad, total):
+    now = datetime.now(TASHKENT).strftime("%H:%M")
+    worst = bad[0]
+    head = ("⚠️ <b>Havo ifloslanishi kuzatilmoqda</b>\n"
+            "Soat %s holatiga ko‘ra quyidagi hududlarda PM2.5 me’yordan oshdi:\n\n" % now)
+    lines = []
+    for s in bad[:10]:
+        emoji, name = band(s["pm"])
+        lines.append("%s <b>%s</b> — %.0f µg/m³ · %.1f× me’yor · %s"
+                     % (emoji, s["name"], s["pm"], s["pm"] / NORM, name))
+    tail = ("\n\nℹ️ Chegaraviy me’yor (ЎЕМ) — <b>60 µg/m³</b>. Jami %d ta stansiya kuzatilmoqda.\n"
+            "🏠 Tavsiya: derazalarni yopiq tuting, ko‘chada niqob taqing, "
+            "tashqarida jismoniy mashqlardan saqlaning.\n\n"
+            "<i>Manba: AQICN. Bu O‘zgidrometning rasmiy bahosi emas.</i>" % total)
+    return head + "\n".join(lines) + tail, worst
+
+
+def send(text):
+    body = json.dumps({
+        "chat_id": CHAT, "text": text, "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+        "reply_markup": {"inline_keyboard": [[
+            {"text": "🌫 Havo sifati xaritasi", "url": PANEL}]]},
+    }).encode()
+    req = urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % TG, data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            print("sent:", json.load(r).get("ok"))
+            return True
+    except urllib.error.HTTPError as e:
+        print("telegram error:", e.read().decode()[:300], file=sys.stderr)
+    except Exception as e:
+        print("telegram error:", e, file=sys.stderr)
+    return False
+
+
+def main():
+    state = {}
+    if os.path.exists(STATE_IN):
+        try:
+            state = json.load(open(STATE_IN))
+        except Exception:
+            pass
+
+    stations = collect()
+    print("with PM2.5:", len(stations))
+    if not stations:
+        print("no readings, nothing to do")
+        return 0
+
+    bad = sorted([s for s in stations if s["pm"] >= ALERT_FROM], key=lambda s: -s["pm"])
+    if not bad:
+        print("everything within the limit")
+        state["clear_since"] = datetime.now(timezone.utc).isoformat()
+        json.dump(state, open(STATE_OUT, "w"))
+        return 0
+
+    text, worst = compose(bad, len(stations))
+    level = band(worst["pm"])[1]
+
+    last = state.get("last_sent_at")
+    hours = 999.0
+    if last:
+        try:
+            hours = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() / 3600
+        except Exception:
+            pass
+    worse = level != state.get("last_level")
+    if hours < COOLDOWN_H and not worse:
+        print("posted %.1f h ago at the same level (%s), staying quiet" % (hours, level))
+        json.dump(state, open(STATE_OUT, "w"))
+        return 0
+
+    print(text)
+    if DRY_RUN:
+        print("dry run: nothing sent")
+        return 0
+    if send(text):
+        state["last_sent_at"] = datetime.now(timezone.utc).isoformat()
+        state["last_level"] = level
+        state["last_worst"] = worst["pm"]
+    json.dump(state, open(STATE_OUT, "w"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

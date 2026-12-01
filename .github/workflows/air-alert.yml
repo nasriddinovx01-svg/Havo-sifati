@@ -1,0 +1,47 @@
+name: Havo sifati ogohlantirish
+# Every hour it checks PM2.5 over Uzbekistan (AQICN) and posts a warning to the channel when
+# stations go above the national limit. It keeps a small state file on the branch "air-state"
+# so the same warning is not repeated; the state branch holds no personal data.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only show what would be posted, send nothing"
+        type: boolean
+        default: false
+permissions: {contents: write}
+concurrency: {group: air-alert, cancel-in-progress: false}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+
+      - name: Read the saved state
+        run: |
+          git fetch -q origin air-state 2>/dev/null && git show origin/air-state:state.json > state.json || echo '{}' > state.json
+          cat state.json
+
+      - name: Check the air and post if needed
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ vars.TELEGRAM_CHAT_ID || '@kuzatuv_meteo' }}
+          PANEL_LINK: https://t.me/OsmonMeteokuzatuvBot/panel
+          STATE_IN: state.json
+          STATE_OUT: state_out.json
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python tools/air_alert.py
+
+      - name: Save the state
+        if: ${{ !inputs.dry_run }}
+        run: |
+          [ -f state_out.json ] || exit 0
+          mkdir -p /tmp/st && cp state_out.json /tmp/st/state.json
+          cd /tmp/st && git init -q && git checkout -q -b air-state && git add -A
+          git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "air alert state"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" air-state

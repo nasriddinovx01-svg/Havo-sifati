@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O‘zbekiston — Havo sifati xaritasi</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#eef3f7;--ink:#152536;--muted:#68798a;--panel:#fff;--line:#dce5ec;--accent:#087e8b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,Arial,sans-serif}
+header{padding:18px 22px;background:#102b3f;color:white;display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:20px;margin:0 0 4px}header p{margin:0;color:#c4d5df;font-size:12px}
+.status{font-size:12px;padding:7px 11px;border:1px solid #496579;border-radius:20px}
+main{max-width:1500px;margin:auto;padding:14px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px}
+.mapbox,.side{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 4px 18px #17324a0b}
+#map{height:calc(100vh - 170px);min-height:510px;width:100%}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px;border-bottom:1px solid var(--line)}
+button,input{font:inherit}button{border:0;border-radius:8px;background:var(--accent);color:white;padding:9px 12px;cursor:pointer}
+button.secondary{background:#e8f0f4;color:#1b3a4e}input{min-width:0;width:100%;padding:9px;border:1px solid var(--line);border-radius:8px}
+.toolbar label{font-size:12px;color:var(--muted)}.toolbar .grow{flex:1;min-width:180px}
+.side{padding:15px;height:fit-content}.side h2{font-size:15px;margin:0 0 12px}
+.stat{background:#f3f7f9;padding:12px;border-radius:10px;margin-bottom:9px}
+.stat strong{display:block;font-size:24px}.stat span{font-size:12px;color:var(--muted)}
+.legend{display:grid;gap:7px;margin:12px 0 16px;font-size:12px}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:7px}
+.station-list{max-height:330px;overflow:auto;border-top:1px solid var(--line);margin-top:12px}
+.station{padding:10px 2px;border-bottom:1px solid #edf1f4;display:flex;justify-content:space-between;gap:8px;font-size:12px;cursor:pointer}
+.station:hover{background:#f5f9fa}.station b{font-size:14px}
+.note{font-size:11px;line-height:1.5;color:var(--muted);margin-top:14px}
+.leaflet-popup-content{min-width:190px}.popup-title{font-weight:700;margin-bottom:5px}.popup-big{font-size:25px;font-weight:800}
+@media(max-width:850px){main{grid-template-columns:1fr}#map{height:62vh;min-height:420px}.side{order:2}}
+</style>
+</head>
+<body>
+<header>
+ <div><h1>O‘zbekiston — havo sifati xaritasi</h1><p>Monitoring stansiyalari · interaktiv kuzatuv</p></div>
+ <div class="status" id="status">API kaliti kiritilmagan</div>
+</header>
+<main>
+ <section class="mapbox">
+  <div class="toolbar">
+   <span style="font-size:12px;color:#68798a;flex:1">AQICN ma’lumotlari avtomatik yuklanadi</span>
+   <button class="secondary" id="refresh">Hozir yangilash</button>
+  </div>
+  <div id="map"></div>
+ </section>
+ <aside class="side">
+  <h2>Joriy kuzatuv</h2>
+  <div class="stat"><strong id="count">—</strong><span>Javob qaytargan stansiyalar</span></div>
+  <div class="stat"><strong id="updated">—</strong><span>Oxirgi muvaffaqiyatli yangilanish</span></div>
+  <h2>Indeks ranglari (AQI)</h2>
+  <div class="legend">
+   <div><i class="dot" style="background:#35a853"></i>0–50 — yaxshi</div>
+   <div><i class="dot" style="background:#f2cf35"></i>51–100 — o‘rtacha</div>
+   <div><i class="dot" style="background:#ed9635"></i>101–150 — sezgir guruhlar uchun noqulay</div>
+   <div><i class="dot" style="background:#e34b4b"></i>151–200 — zararli</div>
+   <div><i class="dot" style="background:#9b59b6"></i>201–300 — juda zararli</div>
+   <div><i class="dot" style="background:#7b263e"></i>301+ — xavfli</div>
+  </div>
+  <h2>Stansiyalar</h2>
+  <div id="stations" class="station-list"><p class="note">API tokenini kiriting va «Ma’lumotni yuklash» tugmasini bosing.</p></div>
+  <p class="note">Ma’lumot manbasi: World Air Quality Index (AQICN) va tegishli ma’lumot yetkazib beruvchi tashkilotlar. AQI ranglari AQICN indeksiga tegishli; PM2.5 qiymati mavjud bo‘lsa alohida ko‘rsatiladi. Bu xarita O‘zgidrometning rasmiy bahosi hisoblanmaydi.</p>
+  <p class="note">Yangilanish oralig‘i: 10 daqiqa. API xizmatining kvotasi va foydalanish shartlari amal qiladi.</p>
+ </aside>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map=L.map('map').setView([41.2,64.5],5);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+ maxZoom:18,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+}).addTo(map);
+const API_TOKEN = 'a4f92ded2a197329c9ac064ca1aa69b60b9ffef7';\nlet markers=[], refreshTimer=null, busy=false;
+const bounds='37.0,55.9,45.7,73.2'; // janub, g‘arb, shimol, sharq
+const $=id=>document.getElementById(id);
+function color(v){
+ if(!Number.isFinite(v))return '#778899';
+ if(v<=50)return '#35a853'; if(v<=100)return '#f2cf35';
+ if(v<=150)return '#ed9635'; if(v<=200)return '#e34b4b';
+ if(v<=300)return '#9b59b6'; return '#7b263e';
+}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function markerIcon(aqi){
+ const c=color(aqi);
+ return L.divIcon({className:'',html:`<div style="background:${c};color:#17212b;border:2px solid white;border-radius:20px;min-width:35px;height:31px;padding:0 5px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 1px 6px #0005">${Number.isFinite(aqi)?Math.round(aqi):'—'}</div>`,iconSize:[40,34],iconAnchor:[20,17]});
+}
+function showStations(data){
+ markers.forEach(m=>map.removeLayer(m)); markers=[];
+ const list=$('stations'); list.innerHTML='';
+ const usable=(data||[]).filter(s=>s.lat&&s.lon&&s.station);
+ usable.sort((a,b)=>(Number(b.aqi)||0)-(Number(a.aqi)||0));
+ usable.forEach((s,i)=>{
+  const aqi=Number(s.aqi), pm=s.iaqi?.pm25?.v;
+  const name=s.station?.name||'Noma’lum stansiya';
+  const marker=L.marker([Number(s.lat),Number(s.lon)],{icon:markerIcon(aqi)}).addTo(map);
+  marker.bindPopup(`<div class="popup-title">${esc(name)}</div><div class="popup-big" style="color:${color(aqi)}">${Number.isFinite(aqi)?Math.round(aqi):'—'} AQI</div><div>PM2.5: <b>${pm!==undefined?esc(pm)+' µg/m³':'ma’lumot yo‘q'}</b></div><div style="font-size:11px;color:#667;margin-top:6px">Yangilangan: ${esc(s.time?.stime||'—')}</div><div style="font-size:11px;margin-top:5px">Manba: <a href="${esc(s.station?.url||'#')}" target="_blank" rel="noopener">AQICN stansiyasi</a></div>`);
+  markers.push(marker);
+  const row=document.createElement('div'); row.className='station';
+  row.innerHTML=`<span>${esc(name)}</span><b style="color:${color(aqi)}">${Number.isFinite(aqi)?Math.round(aqi):'—'}</b>`;
+  row.onclick=()=>{map.setView([Number(s.lat),Number(s.lon)],11);marker.openPopup();};
+  list.appendChild(row);
+ });
+ $('count').textContent=usable.length;
+ if(!usable.length)list.innerHTML='<p class="note">Ushbu hudud uchun stansiya ma’lumoti topilmadi.</p>';
+}
+async function loadData(){
+ if(busy)return;
+ busy=true; $('status').textContent='Yuklanmoqda…';
+ try{
+  const url=`https://api.waqi.info/map/bounds/?latlng=${bounds}&token=${encodeURIComponent(API_TOKEN)}`;
+  const response=await fetch(url,{cache:'no-store'});
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  const json=await response.json();
+  if(json.status!=='ok')throw new Error(json.data||'API so‘rovi bajarilmadi');
+  showStations(json.data);
+  const now=new Date();
+  $('updated').textContent=now.toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'});
+  $('status').textContent='Yangilandi · '+now.toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'});
+ }catch(e){
+  $('status').textContent='Xatolik: '+e.message;
+  $('stations').innerHTML='<p class="note">Ma’lumot olinmadi. Tokenni tekshiring yoki birozdan keyin qayta urinib ko‘ring. Brauzer konsolida batafsil xatolik ko‘rinishi mumkin.</p>';
+ }finally{busy=false;}
+}
+$('refresh').addEventListener('click',loadData);
+loadData();
+refreshTimer=setInterval(loadData,10*60*1000);
+</script>
+</body>
+</html>

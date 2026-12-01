@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Yog‘in va qor · Meteo Kuzatuv</title>
+<meta name="description" content="O'zbekiston: ECMWF IFS (25 km) bo'yicha 3 soatlik yog'in va qor prognozi videosi. Meteo Kuzatuv.">
+<link rel="icon" href="../logo.png" type="image/png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;700&display=swap">
+<style>
+:root{--bg:#0b111b;--panel:#121c2b;--line:#233247;--fg:#e7eef7;--muted:#8fa0b6;--accent:#ffad5c}
+@media (prefers-color-scheme:light){:root{--bg:#eef2f6;--panel:#fff;--line:#d5dde7;--fg:#13202f;--muted:#5b6b7e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 "Golos Text",system-ui,sans-serif}
+header,main,footer{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:clamp(20px,4vw,30px);margin:8px 0 4px}
+.sub{color:var(--muted);margin:0 0 16px}
+nav a{color:var(--accent);text-decoration:none;font-weight:600}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px}
+video{width:100%;border-radius:10px;background:#000;display:block}
+.meta{display:flex;flex-wrap:wrap;gap:8px 20px;color:var(--muted);font-size:14px;margin-top:10px}
+.legend{display:grid;gap:14px;margin-top:16px}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.row b{min-width:110px}
+.sw{display:flex;gap:4px;flex:1;min-width:280px}
+.sw div{flex:1;text-align:center;font-size:11px;color:var(--muted)}
+.sw i{display:block;height:22px;border-radius:5px;margin-bottom:4px}
+#msg{display:none;padding:28px 12px;text-align:center;color:var(--muted)}
+footer{color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <nav><a href="../">← Havo sifati xaritasi</a></nav>
+  <h1>Yog‘in va qor prognozi</h1>
+  <p class="sub">O'zbekiston, ECMWF IFS 25 km, har 3 soatda (mm/3 soat)</p>
+</header>
+<main>
+  <div class="card">
+    <video id="v" controls playsinline loop muted preload="metadata"></video>
+    <div id="msg">Video hali tayyor emas. Kunda bir marta avtomatik yangilanadi.</div>
+    <div class="meta"><span id="when"></span><a id="dl" href="#" style="color:var(--accent)">Yuklab olish</a></div>
+  </div>
+
+  <div class="card legend" aria-label="Rang shkalasi">
+    <div class="row"><b>☔ Yomg'ir</b><div class="sw" id="rain"></div></div>
+    <div class="row"><b>❄ Qor</b><div class="sw" id="snow"></div></div>
+  </div>
+</main>
+<footer>Ma'lumot: ECMWF IFS ochiq ma'lumotlari (0,25°, 3 soatlik qadam). Meteo Kuzatuv.</footer>
+
+<script>
+const REPO = "nasriddinovx01-svg/Havo-sifati", BR = "havo-video";
+const base = `https://cdn.jsdelivr.net/gh/${REPO}@${BR}/`;
+const labels = ["0.1–0.5", "0.5–1", "1–2", "2–5", "5–10", "10–20", ">20"];
+const names = ["Juda kuchsiz", "Kuchsiz", "O'rtacha", "Kuchli", "Juda kuchli", "Jadal", "Ekstremal"];
+const cols = {
+  rain: ["#6fd3f5", "#1e90ff", "#1f4fff", "#98e68a", "#5cb85c", "#ffee00", "#ffaa70"],
+  snow: ["#e3d6f8", "#c49bf0", "#a35de0", "#5b1fb0", "#8f6fd0", "#7fc4b0", "#7ff0a5"]
+};
+for (const k of ["rain", "snow"]) {
+  document.getElementById(k).innerHTML = cols[k].map((c, i) =>
+    `<div><i style="background:${c}"></i>${labels[i]}<br>${names[i]}</div>`).join("");
+}
+const v = document.getElementById("v"), msg = document.getElementById("msg");
+fetch(base + "meta.json", {cache: "no-store"}).then(r => r.ok ? r.json() : Promise.reject())
+  .then(m => {
+    v.src = base + "latest.mp4?v=" + encodeURIComponent(m.built || "");
+    document.getElementById("when").textContent = `Prognoz: ${m.run} · kun: ${m.target}`;
+    document.getElementById("dl").href = base + "latest.mp4";
+  })
+  .catch(() => { v.style.display = "none"; msg.style.display = "block"; document.getElementById("dl").style.display = "none"; });
+</script>
+</body>
+</html>

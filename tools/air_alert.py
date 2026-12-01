@@ -72,8 +72,9 @@ TOWNS = [
 ]
 # towns just across the border that sit close to one of ours
 FOREIGN = ("xujand", "khujand", "khudzhand", "худжанд", "хучанд", "dushanbe", "душанбе",
-           "shymkent", "чимкент", "шымкент", "turkistan", "osh", "ош", "bishkek", "almaty")
-KZ_LETTERS = set("әғқңөұүһі")
+           "shymkent", "чимкент", "шымкент", "turkistan", "bishkek", "almaty")
+# letters that exist in Kazakh and Kyrgyz but not in Uzbek Cyrillic (ғ, қ, ҳ, ў are Uzbek)
+KZ_LETTERS = set("әңөұүі")
 
 
 def km(lat1, lon1, lat2, lon2):
@@ -83,8 +84,19 @@ def km(lat1, lon1, lat2, lon2):
     return 2 * 6371 * asin(sqrt(a))
 
 
-def place(lat, lon, raw_name):
+def country_of(url):
+    """The country AQICN files the station under, from its page address."""
+    if not url:
+        return ""
+    parts = [p for p in url.split("/city/")[-1].split("/") if p]
+    return parts[0].lower() if parts else ""
+
+
+def place(lat, lon, raw_name, url=""):
     """The nearest town of Uzbekistan, or None when the station is not ours."""
+    country = country_of(url)
+    if country and country != "uzbekistan":
+        return None
     low = raw_name.lower()
     if any(f in low for f in FOREIGN) or (KZ_LETTERS & set(low)):
         return None
@@ -175,11 +187,14 @@ def collect():
             continue
         if not (LAT0 <= lat <= LAT1 and LON0 <= lon <= LON1):
             continue
-        raw = ((d.get("city") or {}).get("name") or "").split(",")[0].strip()
-        p = place(lat, lon, raw)
+        city = d.get("city") or {}
+        raw = (city.get("name") or "").split(",")[0].strip()
+        url = city.get("url") or ""
+        p = place(lat, lon, raw, url)
         if p is None:
-            print("  skipped (not Uzbekistan):", raw)
+            print("  skipped (%s): %s" % (country_of(url) or "far from our towns", raw))
             continue
+        print("  %s (%s) <- %s" % (p[0], p[1], raw))
         out.append({"town": p[0], "region": p[1], "pm": pm})
 
     # one line per town: keep its worst reading

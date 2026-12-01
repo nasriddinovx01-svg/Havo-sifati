@@ -408,7 +408,7 @@ async function savePopupImage(s,btn){
   const stamp=`${pad(now.getDate())}.${pad(now.getMonth()+1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const notes=[];
   if(s.model)notes.push(['Bu yerda o‘lchov stansiyasi topilmadi — qiymat model (CAMS · Open-Meteo) bahosi.',C.muted]);
-  if(s.est&&ok)notes.push(['PM2.5 umumiy AQI dan taxminiy hisoblangan.',C.muted]);
+  if(s.est&&ok)notes.push(['PM2.5 boʻyicha hidoblangan',C.muted]);
   if(s.stale)notes.push(['⚠ Ma‘lumot eskirgan (48 soatdan ortiq).','#f97316']);
   const paint=draw=>{
    let y=0;c.textBaseline='top';

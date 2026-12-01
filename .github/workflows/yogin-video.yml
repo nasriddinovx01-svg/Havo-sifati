@@ -44,13 +44,21 @@ jobs:
           git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" havo-video
           curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@havo-video/latest.mp4" >/dev/null || true
           curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@havo-video/meta.json" >/dev/null || true
+      # A Telegram problem (bot blocked, wrong chat id) must not mark the whole build failed:
+      # the video is already published to the branch and shown on the site by then.
       - name: Send to Telegram
+        continue-on-error: true
         env:
           TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -z "$TOKEN" ] || [ -z "$CHAT" ]; then echo "Telegram secrets not set, skipping"; exit 0; fi
-          curl -fsS "https://api.telegram.org/bot${TOKEN}/sendVideo" \
+          echo "--- chat the video goes to:"
+          curl -sS "https://api.telegram.org/bot${TOKEN}/getChat" --form-string "chat_id=${CHAT}" \
+            | jq '{ok, type: .result.type, name: (.result.title // .result.username), error: .description}'
+          echo "--- sendVideo:"
+          curl -sS "https://api.telegram.org/bot${TOKEN}/sendVideo" \
             --form-string "chat_id=${CHAT}" \
             --form-string "caption=Yog'in va qor, O'zbekiston, ${TARGET_DATE} (ECMWF IFS 25 km, 3 soat)" \
-            -F "video=@ecmwf_uz_${TARGET_DATE}.mp4" -F "supports_streaming=true" >/dev/null && echo sent
+            -F "video=@ecmwf_uz_${TARGET_DATE}.mp4" -F "supports_streaming=true" \
+            | jq '{ok, error: .description}'

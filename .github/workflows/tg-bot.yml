@@ -1,0 +1,29 @@
+name: Telegram bot
+# Keeps the bot answering /start without any server: every half hour a run starts and
+# long-polls Telegram for ~35 minutes. A new run cancels the previous one, so the
+# handover leaves no gap. Needs only the TELEGRAM_BOT_TOKEN secret.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/tg_bot.py', '.github/workflows/tg-bot.yml']
+permissions: {contents: read}
+concurrency:
+  group: telegram-bot
+  cancel-in-progress: true
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Poll Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          RUN_SECONDS: "2100"
+          MENU_URL: https://nasriddinovx01-svg.github.io/Havo-sifati/menu/
+        run: python tools/tg_bot.py

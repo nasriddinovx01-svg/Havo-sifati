@@ -26,14 +26,22 @@ TEXT = (
     "O‘zbekiston ob-havo va havo sifati.\n\n"
     "Kerakli loyihani tanlang:"
 )
-KEYBOARD = {"inline_keyboard": [
-    [{"text": "🌫️ Havo sifati", "url": "https://nasriddinovx01-svg.github.io/Havo-sifati/"}],
-    [{"text": "🌧️ Yog‘in va qor (video)", "url": "https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"}],
-    [{"text": "☔ Yog‘in prognozi", "url": "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"}],
-    [{"text": "🗓️ 3 kunlik yog‘in (multimodel)", "url": "https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"}],
-    [{"text": "🌡️ Harorat prognozi", "url": "https://nasriddinovx01-svg.github.io/meteo-map/"}],
-    [{"text": "🌍 3D globus (ECMWF)", "url": "https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"}],
-]}
+PROJECTS = [
+    ("🌫️ Havo sifati", "https://nasriddinovx01-svg.github.io/Havo-sifati/"),
+    ("🌧️ Yog‘in va qor", "https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"),
+    ("☔ Yog‘in prognozi", "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"),
+    ("🗓️ 3 kunlik yog‘in", "https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"),
+    ("🌡️ Harorat", "https://nasriddinovx01-svg.github.io/meteo-map/"),
+    ("🌍 3D globus", "https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"),
+]
+# buttons inside the message
+KEYBOARD = {"inline_keyboard": [[{"text": t, "url": u}] for t, u in PROJECTS]}
+# buttons that stay under the text field, two per row; they open the site inside Telegram
+REPLY_KEYBOARD = {
+    "keyboard": [[{"text": t, "web_app": {"url": u}} for t, u in PROJECTS[i:i + 2]]
+                 for i in range(0, len(PROJECTS), 2)],
+    "resize_keyboard": True, "is_persistent": True,
+}
 
 
 def call(method, payload=None, timeout=70):
@@ -53,13 +61,14 @@ def call(method, payload=None, timeout=70):
         return {"ok": False, "description": str(e)}
 
 
-def reply(chat_id):
-    r = call("sendMessage", {"chat_id": chat_id, "text": TEXT,
-                             "parse_mode": "Markdown", "reply_markup": KEYBOARD})
+def reply(chat_id, text=None):
+    # the lasting buttons under the text field
+    r = call("sendMessage", {"chat_id": chat_id, "text": text or TEXT,
+                             "parse_mode": "Markdown", "reply_markup": REPLY_KEYBOARD})
     print("  reply ->", r.get("ok"), r.get("description", ""))
-    # make the menu button appear in this chat straight away
-    call("setChatMenuButton", {"chat_id": chat_id, "menu_button": {
-        "type": "web_app", "text": "Meteo Kuzatuv", "web_app": {"url": MENU_URL}}})
+    # the same links as buttons inside a message
+    call("sendMessage", {"chat_id": chat_id, "text": "Quyidagi tugmalardan ham ochishingiz mumkin:",
+                         "reply_markup": KEYBOARD})
 
 
 def main():
@@ -72,10 +81,10 @@ def main():
     call("deleteWebhook", {"drop_pending_updates": False})
     call("setMyCommands", {"commands": [
         {"command": "start", "description": "Loyihalar ro‘yxati"},
-        {"command": "menyu", "description": "Loyihalar ro‘yxati"},
+        {"command": "id", "description": "Shu chat raqamini ko‘rsatish"},
     ]})
-    call("setChatMenuButton", {"menu_button": {
-        "type": "web_app", "text": "Meteo Kuzatuv", "web_app": {"url": MENU_URL}}})
+    # no Mini App button on the left of the text field: keep Telegram's own command menu
+    call("setChatMenuButton", {"menu_button": {"type": "commands"}})
 
     end = time.time() + RUN_SECONDS
     offset = None
@@ -97,7 +106,11 @@ def main():
                 continue
             print("message from chat", chat.get("id"), chat.get("type"),
                   chat.get("username") or chat.get("title") or "")
-            reply(chat["id"])
+            if (msg.get("text") or "").strip().lower().startswith("/id"):
+                reply(chat["id"], "Shu chatning raqami: `%s`\n"
+                                  "Uni GitHub'dagi TELEGRAM_CHAT_ID sirida ishlating." % chat["id"])
+            else:
+                reply(chat["id"])
     print("polling window finished")
     return 0
 

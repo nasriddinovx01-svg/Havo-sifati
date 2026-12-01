@@ -56,9 +56,14 @@ jobs:
           echo "--- chat the video goes to:"
           curl -sS "https://api.telegram.org/bot${TOKEN}/getChat" --form-string "chat_id=${CHAT}" \
             | jq '{ok, type: .result.type, name: (.result.title // .result.username), error: .description}'
-          echo "--- sendVideo:"
+          echo "--- sendVideo (daily post, with buttons under it):"
+          KB=$(jq -nc '{inline_keyboard:[
+                [{text:"🌧️ Batafsil ko‘rish", url:"https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"}],
+                [{text:"🌫️ Havo sifati",      url:"https://nasriddinovx01-svg.github.io/Havo-sifati/"}],
+                [{text:"🗓️ 3 kunlik yog‘in",  url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"}]]}')
           curl -sS "https://api.telegram.org/bot${TOKEN}/sendVideo" \
             --form-string "chat_id=${CHAT}" \
-            --form-string "caption=Yog'in va qor, O'zbekiston, ${TARGET_DATE} (ECMWF IFS 25 km, 3 soat)" \
+            --form-string "caption=🌧 Yog'in va qor prognozi — ${TARGET_DATE} · O'zbekiston, ECMWF IFS 25 km, har 3 soatda (mm/3 soat)." \
+            --form-string "reply_markup=${KB}" \
             -F "video=@ecmwf_uz_${TARGET_DATE}.mp4" -F "supports_streaming=true" \
             | jq '{ok, error: .description}'

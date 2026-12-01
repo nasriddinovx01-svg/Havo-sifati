@@ -86,6 +86,8 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
    <div class="card"><b id="sOk">—</b><span>Me‘yor doirasida</span></div>
   </div>
 
+  <p class="note" id="diag" style="margin:10px 0 0"></p>
+
   <div class="sec">PM2.5 shkalasi · O‘zbekiston me‘yori</div>
   <div class="bar" id="bar"></div>
   <div class="scale" id="scale"></div>
@@ -198,42 +200,51 @@ function tiles(){const out=[],la0=REGION.s,la1=REGION.n,lo0=REGION.w,lo1=REGION.
  return out;}
 async function listStations(){
  const found=new Map();
- const add=(uid,lat,lon,name)=>{lat=+lat;lon=+lon;if(uid!=null&&Number.isFinite(lat)&&Number.isFinite(lon)&&!found.has(uid))found.set(uid,{uid,lat,lon,name:name||''});};
+ const add=(uid,lat,lon,name,aqi,time)=>{lat=+lat;lon=+lon;if(uid==null||!Number.isFinite(lat)||!Number.isFinite(lon))return;
+  const o=found.get(uid);if(o){if(!o.name&&name)o.name=name;return;}
+  found.set(uid,{uid,lat,lon,name:name||'',aqi:parseFloat(aqi),time:time||''});};
  const jobs=[
-  ...tiles().map(t=>api('/map/bounds/?latlng='+t).then(j=>{if(j.status==='ok')j.data.forEach(s=>add(s.uid,s.lat,s.lon,s.station?.name));}).catch(()=>{})),
-  ...KEYWORDS.map(k=>api('/v2/search/?keyword='+encodeURIComponent(k)).then(j=>{if(j.status==='ok')j.data.forEach(s=>add(s.uid,s.station?.geo?.[0],s.station?.geo?.[1],s.station?.name));}).catch(()=>{}))
+  ...tiles().map(t=>api('/map/bounds/?latlng='+t).then(j=>{if(j.status==='ok')j.data.forEach(s=>add(s.uid,s.lat,s.lon,s.station?.name,s.aqi,s.station?.time));}).catch(()=>{})),
+  ...KEYWORDS.map(k=>api('/v2/search/?keyword='+encodeURIComponent(k)).then(j=>{if(j.status==='ok')j.data.forEach(s=>add(s.uid,s.station?.geo?.[0],s.station?.geo?.[1],s.station?.name,s.aqi,s.time?.stime));}).catch(()=>{}))
  ];
  await Promise.all(jobs);
- return [...found.values()].filter(s=>inside(s.lon,s.lat)||UZ_NAME.test(s.name));
+ const all=[...found.values()],list=all.filter(s=>inside(s.lon,s.lat)||UZ_NAME.test(s.name));
+ console.info('AQICN: jami',all.length,'| O‘zbekiston ichida',list.length,'| chetda qolganlar:',all.filter(s=>!list.includes(s)).map(s=>s.name));
+ return {list,raw:all.length};
 }
 async function pool(items,n,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<items.length){const k=i++;await fn(items[k],k);}}));}
 
 let DATA=[],layer=L.layerGroup().addTo(map),busy=false,filter='all',query='',markerById={};
 function setStatus(txt,cls=''){const s=$('status');s.className='pill '+cls;s.querySelector('span').textContent=txt;}
+const ageH=t=>{const d=new Date(t);return isNaN(d)?0:(Date.now()-d)/36e5;};
+const clean=n=>{n=String(n||'Stansiya').replace(/,?\s*(Uzbekistan|O‘zbekiston|Узбекистан)\s*$/i,'');if(n.includes(':'))n=n.split(':')[0];return n.length>60?n.slice(0,57)+'…':n;};
 async function load(){
  if(busy)return;busy=true;setStatus('Yuklanmoqda…','load');
  try{
   if(!POLYS.length)await loadBorder();
-  const sts=await listStations();
-  if(!sts.length)throw new Error('O‘zbekiston stansiyalari topilmadi');
-  const out=[];let done=0;
-  await pool(sts,10,async s=>{
+  const {list,raw}=await listStations();
+  if(!list.length)throw new Error('O‘zbekiston stansiyalari topilmadi');
+  // 1-bosqich: ro'yxatdagi AQI dan darhol chizamiz (feed xatosi stansiyani yo'qotmaydi)
+  DATA=list.map(s=>({...s,name:clean(s.name),pm25:toConc(s.aqi,BP25),pm10:NaN,est:true,stale:ageH(s.time)>MAX_AGE_H,url:''}));
+  render();
+  // 2-bosqich: har bir stansiyaning aniq PM2.5/PM10 qiymati
+  let done=0,fails=0;
+  await pool(DATA,8,async s=>{
    try{
     const j=await api('/feed/@'+s.uid+'/');
-    if(j.status==='ok'&&j.data&&typeof j.data==='object'){
-     const d=j.data,iso=d.time?.iso,age=iso?(Date.now()-new Date(iso))/36e5:0;
-     if(age<=MAX_AGE_H){
-      const p25=toConc(+d.iaqi?.pm25?.v,BP25),p10=toConc(+d.iaqi?.pm10?.v,BP10);
-      const nm=(d.city?.name||s.name||'Stansiya').replace(/,?\s*(Uzbekistan|O‘zbekiston|Узбекистан)\s*$/i,'');
-      out.push({...s,name:nm,pm25:p25,pm10:p10,aqi:+d.aqi,time:d.time?.s||'',url:d.city?.url||''});
-     }
-    }
-   }catch(e){}
-   setStatus(`Yuklanmoqda ${++done}/${sts.length}`,'load');
+    if(j.status!=='ok'||typeof j.data!=='object')throw 0;
+    const d=j.data;
+    s.est=false;s.pm25=toConc(+d.iaqi?.pm25?.v,BP25);s.pm10=toConc(+d.iaqi?.pm10?.v,BP10);
+    s.time=d.time?.s||s.time;s.url=d.city?.url||'';
+    if(d.time?.iso)s.stale=ageH(d.time.iso)>MAX_AGE_H;
+    if(d.city?.name)s.name=clean(d.city.name);
+   }catch(e){fails++;}
+   setStatus(`Aniqlashtirilmoqda ${++done}/${DATA.length}`,'load');
   });
-  DATA=out;render();
-  const t=new Date().toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'});
-  setStatus('Yangilandi · '+t);
+  render();
+  const w=DATA.filter(s=>Number.isFinite(s.pm25)&&!s.stale).length;
+  $('diag').textContent=`Topildi: ${raw} · O‘zbekistonda: ${DATA.length} · PM2.5 bor: ${w} · eskirgan: ${DATA.filter(s=>s.stale).length} · feed xatosi: ${fails}`;
+  setStatus('Yangilandi · '+new Date().toLocaleTimeString('uz-UZ',{hour:'2-digit',minute:'2-digit'}));
  }catch(e){setStatus('Xatolik: '+e.message,'err');$('list').innerHTML='<p class="note">Ma’lumot olinmadi. Token yoki internetni tekshirib, qayta urinib ko‘ring.</p>';}
  finally{busy=false;}
 }
@@ -242,7 +253,7 @@ async function load(){
 function icon(s){
  const b=bandOf(s.pm25),v=Number.isFinite(s.pm25)?Math.round(s.pm25):'—';
  return L.divIcon({className:'',iconSize:[44,32],iconAnchor:[22,16],
-  html:`<div class="pin ${s.pm25>180?'hot':''}" style="background:${b.c};color:${b.t};--c:${b.c}${Number.isFinite(s.pm25)?'':';opacity:.7'}">${v}</div>`});
+  html:`<div class="pin ${s.pm25>180?'hot':''}" style="background:${b.c};color:${b.t};--c:${b.c}${Number.isFinite(s.pm25)&&!s.stale?'':';opacity:.55'}">${v}</div>`});
 }
 function popup(s){
  const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0;
@@ -252,13 +263,14 @@ function popup(s){
  ${ok?`<div style="color:var(--muted)">Me‘yorga nisbatan: <b style="color:var(--ink)">×${ratio.toFixed(2)}</b> (ЎЕМ ${NORM})</div><div class="meter"><div style="width:${Math.min(100,ratio*50)}%;background:${b.c}"></div></div>`:''}
  ${Number.isFinite(s.pm10)?`<div>PM10: <b>${s.pm10} µg/m³</b></div>`:''}
  <div style="color:var(--muted);margin-top:7px;font-size:11px">Yangilangan: ${esc(s.time||'—')}</div>
+ ${s.stale?'<div style="color:#f97316;font-size:11px;margin-top:4px">⚠ Ma‘lumot eskirgan (48 soatdan ortiq)</div>':''}${s.est&&Number.isFinite(s.pm25)?'<div style="color:var(--muted);font-size:11px;margin-top:4px">PM2.5 umumiy AQI dan taxminiy hisoblangan</div>':''}
  ${s.url?`<div style="margin-top:5px;font-size:11px"><a href="${esc(s.url)}" target="_blank" rel="noopener">AQICN sahifasi ↗</a></div>`:''}`;
 }
 function render(){
  layer.clearLayers();markerById={};
  const vis=DATA.filter(s=>filter==='all'||(s.pm25>NORM));
  vis.forEach(s=>{const m=L.marker([s.lat,s.lon],{icon:icon(s),riseOnHover:true,zIndexOffset:Number.isFinite(s.pm25)?Math.round(s.pm25):-100}).bindPopup(popup(s),{maxWidth:280}).addTo(layer);markerById[s.uid]=m;});
- const w=DATA.filter(s=>Number.isFinite(s.pm25));
+ const w=DATA.filter(s=>Number.isFinite(s.pm25)&&!s.stale);
  $('sCount').textContent=w.length;
  $('sAvg').textContent=w.length?Math.round(w.reduce((a,s)=>a+s.pm25,0)/w.length):'—';
  const mx=w.reduce((a,s)=>!a||s.pm25>a.pm25?s:a,null);

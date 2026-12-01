@@ -58,9 +58,20 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
 .meter{height:6px;border-radius:9px;background:var(--line);overflow:hidden;margin:6px 0}.meter div{height:100%;border-radius:9px}
 .leaflet-bar a{background:var(--glass);color:var(--ink);border-color:var(--line);backdrop-filter:blur(10px)}
 .leaflet-control-attribution{background:var(--glass)!important;color:var(--muted)!important;font-size:10px;border-radius:10px 0 0 0}.leaflet-control-attribution a{color:var(--muted)!important}
+.grab,.pbtn{display:none}.pbtns{display:flex;gap:6px;align-items:center}
+.dl{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:11px;padding:9px 12px;border:0;border-radius:11px;background:var(--accent);color:#04201f;font:700 12px Inter,sans-serif;cursor:pointer;transition:.15s}
+.dl:hover{filter:brightness(1.08)}.dl:disabled{opacity:.6;cursor:wait}
 @media(max-width:900px){
  .top{right:16px;top:10px;left:10px;right:10px;padding:10px 12px}.top .pill{display:none}.logo{width:32px;height:32px}.top p{display:none}
- .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:46vh}
+ .panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:46vh;transition:height .28s cubic-bezier(.3,.8,.3,1)}
+ .panel.drag{transition:none}
+ .panel[data-state=min]{height:74px}
+ .panel[data-state=full]{height:calc(100vh - 84px);height:calc(100dvh - 84px)}
+ .panel[data-state=min] .scroll{visibility:hidden}
+ .grab{display:flex;justify-content:center;align-items:center;height:22px;flex:none;cursor:grab;touch-action:none}
+ .grab span{width:42px;height:5px;border-radius:9px;background:var(--muted);opacity:.55}
+ .ph{padding:2px 14px 10px}
+ .pbtn{display:inline-block;min-width:34px;padding:8px 9px;font-size:14px;line-height:1}
 }
 </style>
 </head>
@@ -76,8 +87,15 @@ body{background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-sy
  <button class="btn" id="theme" title="Mavzuni almashtirish">🌗</button>
 </header>
 
-<aside class="panel glass">
- <div class="ph"><h2>Joriy holat</h2><button class="btn" id="refresh">⟳ Yangilash</button></div>
+<aside class="panel glass" data-state="half">
+ <div class="grab" id="grab" title="Tortib kengaytiring yoki pastga tushiring"><span></span></div>
+ <div class="ph"><h2>Joriy holat</h2>
+  <div class="pbtns">
+   <button class="btn pbtn" id="pMin" title="Pastga tushirish">▾</button>
+   <button class="btn pbtn" id="pFull" title="Kengaytirish">⤢</button>
+   <button class="btn" id="refresh">⟳ Yangilash</button>
+  </div>
+ </div>
  <div class="scroll">
   <div class="grid">
    <div class="card"><b id="sCount">—</b><span>PM2.5 stansiyalari</span></div>
@@ -309,7 +327,8 @@ function popup(s){
  ${Number.isFinite(s.pm10)?`<div>PM10: <b>${s.pm10} µg/m³</b></div>`:''}
  ${s.model?'<div style="color:var(--muted);font-size:11px;margin-top:6px">Bu yerda o‘lchov stansiyasi topilmadi — qiymat model (CAMS · Open-Meteo) bahosi.</div>':''}<div style="color:var(--muted);margin-top:7px;font-size:11px">Yangilangan: ${esc(s.time||'—')}</div>
  ${s.stale?'<div style="color:#f97316;font-size:11px;margin-top:4px">⚠ Ma‘lumot eskirgan (48 soatdan ortiq)</div>':''}${s.est&&Number.isFinite(s.pm25)?'<div style="color:var(--muted);font-size:11px;margin-top:4px">PM2.5 umumiy AQI dan taxminiy hisoblangan</div>':''}
- ${s.url?`<div style="margin-top:5px;font-size:11px"><a href="${esc(s.url)}" target="_blank" rel="noopener">AQICN sahifasi ↗</a></div>`:''}`;
+ ${s.url?`<div style="margin-top:5px;font-size:11px"><a href="${esc(s.url)}" target="_blank" rel="noopener">AQICN sahifasi ↗</a></div>`:''}
+ <button class="dl" data-id="${esc(s.uid)}">📷 Rasm qilib yuklab olish</button>`;
 }
 function render(){
  layer.clearLayers();markerById={};
@@ -363,6 +382,117 @@ $('locate').onclick=()=>{
 /* Shkala (legenda) */
 $('bar').innerHTML=BANDS.map(b=>`<div style="flex:1;background:${b.c}"></div>`).join('');
 $('scale').innerHTML=BANDS.map(b=>`<div class="band"><i style="background:${b.c}"></i><span>${b.n}</span><small>${b.r}</small></div>`).join('');
+
+/* ================= POPUP → RASM (PNG) ================= */
+function rrect(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();}
+function wrapText(c,text,maxW,maxLines){
+ const words=String(text).split(/\s+/),out=[];let cur='';
+ for(const w of words){const t=cur?cur+' '+w:w;if(c.measureText(t).width>maxW&&cur){out.push(cur);cur=w;}else cur=t;}
+ if(cur)out.push(cur);
+ if(out.length>maxLines){out.length=maxLines;let l=out[maxLines-1];while(l.length>1&&c.measureText(l+'…').width>maxW)l=l.slice(0,-1);out[maxLines-1]=l+'…';}
+ return out;
+}
+async function savePopupImage(s,btn){
+ const label=btn?btn.textContent:'';
+ if(btn){btn.disabled=true;btn.textContent='⏳ Tayyorlanmoqda…';}
+ try{
+  try{await Promise.all([document.fonts.load('800 80px Inter'),document.fonts.load('700 16px Inter'),document.fonts.load('600 16px Inter'),document.fonts.load('500 16px Inter')]);}catch(e){}
+  const dark=document.documentElement.dataset.theme==='dark';
+  const C=dark?{bg:'#0e1826',ink:'#eaf1f8',muted:'#8da0b5',track:'rgba(255,255,255,.13)',line:'rgba(255,255,255,.12)'}
+              :{bg:'#ffffff',ink:'#0f1c2e',muted:'#64748b',track:'rgba(15,28,46,.12)',line:'rgba(15,28,46,.12)'};
+  const b=bandOf(s.pm25),ok=Number.isFinite(s.pm25),ratio=ok?s.pm25/NORM:0;
+  const W=640,P=36,IW=W-P*2,SC=2,F='Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif';
+  const cv=document.createElement('canvas'),c=cv.getContext('2d');
+  const now=new Date(),pad=n=>String(n).padStart(2,'0');
+  const stamp=`${pad(now.getDate())}.${pad(now.getMonth()+1)}.${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const notes=[];
+  if(s.model)notes.push(['Bu yerda o‘lchov stansiyasi topilmadi — qiymat model (CAMS · Open-Meteo) bahosi.',C.muted]);
+  if(s.est&&ok)notes.push(['PM2.5 umumiy AQI dan taxminiy hisoblangan.',C.muted]);
+  if(s.stale)notes.push(['⚠ Ma‘lumot eskirgan (48 soatdan ortiq).','#f97316']);
+  const paint=draw=>{
+   let y=0;c.textBaseline='top';
+   const font=(w,z)=>{c.font=`${w} ${z}px ${F}`;};
+   const para=(txt,w,z,col,lh,max)=>{font(w,z);const L=wrapText(c,txt,IW,max);if(draw){c.fillStyle=col;L.forEach((l,i)=>c.fillText(l,P,y+i*lh));}y+=L.length*lh;};
+   const runs=(arr,z,lh)=>{let x=P;arr.forEach(([t,w,col])=>{font(w,z);if(draw){c.fillStyle=col;c.fillText(t,x,y);}x+=c.measureText(t).width;});y+=lh;};
+   y=8+26;
+   // marka
+   if(draw){const g=c.createLinearGradient(P,y,P+26,y+26);g.addColorStop(0,'#2dd4bf');g.addColorStop(1,'#3b82f6');c.fillStyle=g;rrect(c,P,y,26,26,8);c.fill();
+    c.fillStyle='#fff';rrect(c,P+7,y+8,12,2.4,1.2);c.fill();rrect(c,P+7,y+12,9,2.4,1.2);c.fill();rrect(c,P+7,y+16,12,2.4,1.2);c.fill();}
+   font(600,14);if(draw){c.fillStyle=C.muted;c.fillText('O‘zbekiston havo sifati · PM2.5',P+36,y+6);}
+   y+=26+22;
+   // stansiya nomi
+   para(s.name||'Stansiya',800,30,C.ink,38,2);y+=8;
+   // qiymat
+   const v=ok?s.pm25.toFixed(1):'—';
+   font(800,92);const vw=c.measureText(v).width;
+   if(draw){c.fillStyle=b.c;c.fillText(v,P,y-6);font(500,20);c.fillStyle=C.muted;c.fillText('µg/m³ PM2.5',P+vw+14,y+50);}
+   y+=96;
+   // holat belgisi
+   font(700,16);const tw=c.measureText(b.n).width+32;
+   if(draw){c.fillStyle=b.c;rrect(c,P,y,tw,34,17);c.fill();c.fillStyle=b.t;c.fillText(b.n,P+16,y+8);}
+   y+=34+22;
+   if(ok){
+    runs([['Me‘yorga nisbatan: ',500,C.muted],['×'+ratio.toFixed(2),800,C.ink],[` (ЎЕМ ${NORM})`,500,C.muted]],16,26);
+    if(draw){c.fillStyle=C.track;rrect(c,P,y,IW,10,5);c.fill();c.fillStyle=b.c;rrect(c,P,y,Math.max(10,IW*Math.min(1,ratio*.5)),10,5);c.fill();}
+    y+=10+22;
+   }
+   if(Number.isFinite(s.pm10))runs([['PM10: ',500,C.muted],[s.pm10+' µg/m³',800,C.ink]],16,28);
+   if(notes.length)y+=2;
+   notes.forEach(([t,col])=>{para(t,500,14,col,20,3);y+=4;});
+   y+=6;
+   para('Yangilangan: '+(s.time||'—'),500,14,C.muted,20,1);
+   y+=16;
+   if(draw){c.fillStyle=C.line;c.fillRect(P,y,IW,1);}
+   y+=14;
+   para((s.model?'Manba: Open-Meteo (CAMS) modeli':'Manba: AQICN (World Air Quality Index)')+' · Yaratildi: '+stamp,500,12,C.muted,16,2);
+   return Math.ceil(y+P-8);
+  };
+  const H=paint(false);
+  cv.width=W*SC;cv.height=H*SC;c.scale(SC,SC);
+  c.fillStyle=C.bg;c.fillRect(0,0,W,H);
+  c.fillStyle=b.c;c.fillRect(0,0,W,8);
+  paint(true);
+  const slug=String(s.name||'stansiya').replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-+|-+$/g,'').slice(0,40)||'stansiya';
+  const fname=`havo-sifati-${slug}-${now.getFullYear()}${pad(now.getMonth()+1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.png`;
+  await new Promise((res,rej)=>cv.toBlob(bl=>{
+   if(!bl)return rej(new Error('rasm yaratilmadi'));
+   const a=document.createElement('a');a.href=URL.createObjectURL(bl);a.download=fname;
+   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);res();
+  },'image/png'));
+  if(btn)btn.textContent='✅ Yuklab olindi';
+ }catch(e){
+  setStatus('Rasmni yaratib bo‘lmadi: '+(e&&e.message||e),'err');
+  if(btn)btn.textContent=label;
+ }finally{
+  if(btn)setTimeout(()=>{btn.disabled=false;btn.textContent=label;},1600);
+ }
+}
+// Leaflet popup ichidagi bosishlarni document ga o'tkazmaydi, shuning uchun tugma popup ochilganda ulanadi
+map.on('popupopen',e=>{
+ const el=e.popup.getElement(),b=el&&el.querySelector('.dl');if(!b)return;
+ b.addEventListener('click',ev=>{ev.preventDefault();const s=DATA.find(x=>String(x.uid)===b.dataset.id);if(s)savePopupImage(s,b);});
+});
+
+/* ================= PANEL (mobil): pastga tushirish / kengaytirish ================= */
+(()=>{
+ const PN=document.querySelector('.panel'),G=$('grab');
+ const hts=()=>({min:74,half:innerHeight*.46,full:innerHeight-84});
+ const sync=()=>{const st=PN.dataset.state;
+  $('pMin').textContent=st==='min'?'▴':'▾';$('pMin').title=st==='min'?'Ochish':'Pastga tushirish';
+  $('pFull').textContent=st==='full'?'⤡':'⤢';$('pFull').title=st==='full'?'Kichraytirish':'Kengaytirish';};
+ const set=st=>{PN.style.height='';PN.dataset.state=st;sync();};
+ $('pMin').onclick=()=>set(PN.dataset.state==='min'?'half':'min');
+ $('pFull').onclick=()=>set(PN.dataset.state==='full'?'half':'full');
+ let y0=0,h0=0,moved=false,drag=false;
+ G.addEventListener('pointerdown',e=>{drag=true;moved=false;y0=e.clientY;h0=PN.getBoundingClientRect().height;PN.classList.add('drag');try{G.setPointerCapture(e.pointerId);}catch(_){}});
+ G.addEventListener('pointermove',e=>{if(!drag)return;const dy=e.clientY-y0;if(Math.abs(dy)>4)moved=true;const h=hts();PN.style.height=Math.max(h.min,Math.min(h.full,h0-dy))+'px';});
+ const end=()=>{if(!drag)return;drag=false;PN.classList.remove('drag');
+  if(!moved){set(PN.dataset.state==='half'?'full':'half');return;}
+  const cur=PN.getBoundingClientRect().height,h=hts();
+  set(Object.keys(h).sort((a,b)=>Math.abs(h[a]-cur)-Math.abs(h[b]-cur))[0]);};
+ G.addEventListener('pointerup',end);G.addEventListener('pointercancel',end);
+ sync();
+})();
 
 load();setInterval(load,REFRESH_MS);
 </script>

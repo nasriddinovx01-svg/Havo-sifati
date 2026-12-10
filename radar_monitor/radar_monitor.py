@@ -399,15 +399,15 @@ def tile_dbz(img: Image.Image):
     return dbz
 
 
-def strong_zones(tiles_by_radar: dict, districts: list[dict]) -> dict:
-    """{district_index: {'pixels': n, 'max': dbz}} faqat kuchli yog'in uchun."""
+def strong_zones(tiles_by_radar: dict, districts: list[dict], threshold: float = STRONG_DBZ) -> dict:
+    """{district_index: {'pixels', 'max', 'box'}} threshold va undan kuchli belgilar uchun."""
     pts_lon, pts_lat, pts_dbz = [], [], []
     for tiles in tiles_by_radar.values():
         for (x, y), img in tiles.items():
             if img is None:
                 continue
             dbz = tile_dbz(img)
-            mask = dbz >= STRONG_DBZ
+            mask = dbz >= threshold
             if not mask.any():
                 continue
             py, px = np.nonzero(mask)
@@ -436,42 +436,101 @@ def strong_zones(tiles_by_radar: dict, districts: list[dict]) -> dict:
             inside |= cur
         n = int(inside.sum())
         if n >= MIN_PIXELS:
-            result[i] = {"pixels": n, "max": float(pd[inside].max())}
+            elon, elat = plon[inside], plat[inside]
+            box = [float(elon.min()), float(elat.min()), float(elon.max()), float(elat.max())]
+            result[i] = {"pixels": n, "max": float(pd[inside].max()), "box": box}
     return result
 
 
-def zones_message(zones: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
+def region_lines(zones: dict, districts: list[dict]) -> str:
+    groups: dict[str, list] = {}
+    for i, z in zones.items():
+        groups.setdefault(districts[i]["region"], []).append((z["max"], districts[i]["name"]))
+    lines = []
+    for region in sorted(groups, key=lambda r: (r == "", r)):
+        names = ", ".join(n for _, n in sorted(groups[region], reverse=True) if n)
+        label = region or "Tumanlar"
+        if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
+            label += " viloyati"
+        lines.append(f"📍 {label}: {names}")
+    return "\n".join(lines)
+
+
+def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
     local = slot.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
-    head = f"⛈ Kuchli yog'in zonalari\n🕒 {local} (Toshkent vaqti)\n"
-    if not zones:
-        text = head + "\n✅ Hozircha kuchli yog'in zonalari aniqlanmadi."
-    else:
-        groups: dict[str, list] = {}
-        for i, z in zones.items():
-            groups.setdefault(districts[i]["region"], []).append((z["max"], districts[i]["name"]))
-        lines = []
-        for region in sorted(groups, key=lambda r: (r == "", r)):
-            names = ", ".join(n for _, n in sorted(groups[region], reverse=True) if n)
-            label = region if region else "Tumanlar"
-            if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
-                label += " viloyati"
-            lines.append(f"📍 {label}: {names}")
-        text = head + "\n" + "\n".join(lines)
+    text = (
+        f"🛰 Radar ma'lumoti\n🕒 {local} (Toshkent vaqti)\n\n"
+        "🌧 Radarda namga to'yingan bulutlar qayd etildi. "
+        "Quyidagi hududlarda yog'ingarchilik kuzatilayotgan bo'lishi mumkin:\n"
+        + region_lines(rain, districts)
+    )
+    if strong:
+        text += "\n\n⛈ Kuchli yog'in kuzatilayotgan bo'lishi mumkin:\n" + region_lines(strong, districts)
     if stale_min > 20:
         text += f"\n\n⚠️ Radar ma'lumoti {stale_min} daqiqa oldin yangilangan."
-    text += "\n\nManba: radar.meteo.uz"
-    return text[:4000]
+    return text + "\n\nManba: radar.meteo.uz"
+
+
+# ------------------------------------------------------------- yaqinlashtirish
+def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, districts: list[dict]) -> list[Image.Image]:
+    """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatdagi joylarga silliq yaqinlashadigan kadrlar."""
+    if not zones:
+        return []
+    full = base.convert("RGBA")
+    for layer in layers:
+        full = Image.alpha_composite(full, layer)
+    ox, oy, w, h = canvas_geometry()
+
+    def px(lon, lat):
+        x, y = lonlat_to_px(lon, lat, BASE_Z)
+        return x - ox, y - oy
+
+    groups: dict[str, list[int]] = {}
+    for i in zones:
+        groups.setdefault(districts[i]["region"] or districts[i]["name"], []).append(i)
+    top = sorted(groups.items(), key=lambda g: (any(i in strong for i in g[1]), sum(zones[i]["pixels"] for i in g[1])), reverse=True)[:4]
+
+    out = []
+    for region, ids in top:
+        marked = full.copy()
+        d = ImageDraw.Draw(marked)
+        for i in ids:
+            for poly in districts[i]["polys"]:
+                color = (150, 0, 150, 255) if i in strong else (40, 90, 200, 255)
+                d.line([px(p[0], p[1]) for p in poly[0]], fill=color, width=2)
+        # tuman chegarasi emas, aynan belgi tushgan joy
+        x0, y0 = px(min(zones[i]["box"][0] for i in ids), max(zones[i]["box"][3] for i in ids))
+        x1, y1 = px(max(zones[i]["box"][2] for i in ids), min(zones[i]["box"][1] for i in ids))
+        cw = min(w, max((x1 - x0) * 1.3, (y1 - y0) * 1.3 * w / h, 320))
+        ch = cw * h / w
+        left = min(max((x0 + x1) / 2 - cw / 2, 0), w - cw)
+        upper = min(max((y0 + y1) / 2 - ch / 2, 0), h - ch)
+        target = (left, upper, left + cw, upper + ch)
+
+        names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i]["max"])[:4])
+        for t in (0.35, 0.7, 1.0):
+            box = tuple(a + (b - a) * t for a, b in zip((0, 0, w, h), target))
+            img = marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB")
+            if t == 1.0:
+                td = ImageDraw.Draw(img)
+                td.rectangle((0, 0, w, 66), fill=(255, 255, 255))
+                td.text((14, 8), ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region}", font=font(24, True), fill=(180, 0, 0))
+                td.text((14, 40), names, font=font(17), fill=(20, 24, 30))
+                out += [img] * 6  # 3 soniya ushlab turiladi
+            else:
+                out.append(img)
+    return out
 
 
 # ------------------------------------------------------------------------ video
-def make_video(frames: list[Image.Image], out_mp4: Path) -> Path:
+def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = None) -> Path:
     tmp = OUT / "frames"
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
     ratio = VIDEO_WIDTH / frames[0].width
     size = (VIDEO_WIDTH - VIDEO_WIDTH % 2, int(frames[0].height * ratio) // 2 * 2)
-    seq = frames + [frames[-1]] * 3  # oxirgi kadr biroz ushlab turiladi
+    seq = frames + [frames[-1]] * 3 + (tail or [])  # oxirida kuchli zonalar
     for i, fr in enumerate(seq):
         fr.resize(size, Image.LANCZOS).save(tmp / f"f_{i:03d}.png")
     # Ovoz treki bo'lmasa Telegram MP4 ni GIF qilib ko'rsatadi
@@ -626,18 +685,13 @@ def main() -> int:
         if stamp and (rid, stamp) in tiles
     }
     zones = strong_zones(last_tiles, districts)
+    rain = strong_zones(last_tiles, districts, -100)
     latest = max(f[-1][0] for f in frames_by_radar.values() if f)
     stale_min = int((now - latest).total_seconds() // 60)
-    message = zones_message(zones, districts, last_slot, stale_min)
+    message = zones_message(rain, zones, districts, last_slot, stale_min)
     log(message)
     state["checked"] = now.timestamp()
-    # istalgan kuchdagi belgi (kuchsiz yog'in ham) hisobga olinadi
-    echo = sum(
-        int(np.isfinite(tile_dbz(img)).sum())
-        for per in last_tiles.values() for img in per.values() if img is not None
-    )
-    log(f"Radardagi belgi: {echo} piksel")
-    if echo < MIN_PIXELS or state.get("sent_slot") == last_slot.isoformat():
+    if not rain or state.get("sent_slot") == last_slot.isoformat():
         save_state(state)
         log("Radarda yangi belgi yo'q, xabar yuborilmadi.")
         return 0
@@ -645,7 +699,10 @@ def main() -> int:
     mp4 = OUT / "radar_60min.mp4"
     video_error = None
     try:
-        video = make_video(frames_img, mp4)
+        last_layers = [
+            radar_layer(t) for t in last_tiles.values() if any(im is not None for im in t.values())
+        ]
+        video = make_video(frames_img, mp4, zoom_frames(base, last_layers, rain, zones, districts))
         first = used_slots[0].astimezone(TZ).strftime("%H:%M")
         lastt = last_slot.astimezone(TZ).strftime("%H:%M")
         caption, rest = split_caption(f"📡 Animatsiya: {first}–{lastt}\n{message}")

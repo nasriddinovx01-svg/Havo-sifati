@@ -68,7 +68,11 @@ def render(kinds):
                                 viewport={"width": 1200, "height": 900})
         page.on("console", lambda m: m.type in ("error", "warning") and print("sayt:", m.text))
         page.goto(SITE, wait_until="load", timeout=120000)
-        page.wait_for_function("() => typeof D !== 'undefined' && D && T", timeout=180000)
+        # T harorat kodi ichida (IIFE) yopiq, tashqaridan ko'rinmaydi -> tayyorlik #tstatus matni bilan tekshiriladi
+        page.wait_for_function(
+            "() => typeof D !== 'undefined' && D && "
+            "document.getElementById('tstatus') && document.getElementById('tstatus').textContent.trim().length > 0",
+            timeout=180000)
         page.wait_for_timeout(10000)  # xarita qatlamlari va momaqaldiroq yuklansin
         for kind in kinds:
             button, menu, msg = ("#vid", "#pMenu", "#vmsg") if kind == "yogin" else ("#tvid", "#tMenu", "#tvmsg")

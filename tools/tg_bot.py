@@ -28,11 +28,9 @@ TEXT = (
 )
 PROJECTS = [
     ("🌫️ Havo sifati", "https://nasriddinovx01-svg.github.io/Havo-sifati/"),
-    ("🌧️ Yog‘in va qor", "https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"),
-    ("☔ Yog‘in prognozi", "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"),
-    ("🗓️ 3 kunlik yog‘in", "https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"),
-    ("🌡️ Harorat", "https://nasriddinovx01-svg.github.io/meteo-map/"),
-    ("🌍 3D globus", "https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"),
+    ("🌦️ 3 kunlik yog‘in va harorat", "https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"),
+    ("🌧️ 7 kunlik jami yog‘in", "https://nasriddinovx01-svg.github.io/meteo-map/"),
+    ("🌡️ 7 kunlik harorat", "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"),
 ]
 # buttons inside the message
 KEYBOARD = {"inline_keyboard": [[{"text": t, "url": u}] for t, u in PROJECTS]}

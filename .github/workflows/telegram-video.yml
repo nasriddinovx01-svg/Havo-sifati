@@ -1,0 +1,42 @@
+name: Telegram video
+
+on:
+  schedule:
+    - cron: "23 3 * * *"   # 08:23 Toshkent; skript 09:00 gacha kutadi
+    - cron: "23 9 * * *"   # 14:23 Toshkent; skript 15:00 gacha kutadi
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Sinov (yubormaydi, videoni artifact qiladi)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright==1.49.1 requests
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-color-emoji
+          playwright install --with-deps chrome
+      - run: python tools/send_video.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || secrets.TELEGRAM_CHAT_ID || '@kuzatuv_meteo' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NO_WAIT: ${{ github.event_name == 'workflow_dispatch' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: videolar
+          path: "*.mp4"
+          if-no-files-found: ignore

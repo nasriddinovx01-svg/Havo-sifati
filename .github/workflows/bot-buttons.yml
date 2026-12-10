@@ -56,12 +56,10 @@ jobs:
             chat_id: $chat,
             text: "🌦 Meteo Kuzatuv — O‘zbekiston ob-havo va havo sifati\nLoyihani tanlang:",
             reply_markup: {inline_keyboard: [
-              [{text:"🌫️ Havo sifati",                url:"https://nasriddinovx01-svg.github.io/Havo-sifati/"}],
-              [{text:"🌧️ Yog‘in va qor (video)",       url:"https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"}],
-              [{text:"☔ Yog‘in prognozi",              url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"}],
-              [{text:"🗓️ 3 kunlik yog‘in (multimodel)", url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"}],
-              [{text:"🌡️ Harorat prognozi",            url:"https://nasriddinovx01-svg.github.io/meteo-map/"}],
-              [{text:"🌍 3D globus (ECMWF)",           url:"https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"}]
+              [{text:"🌫️ Havo sifati", url:"https://nasriddinovx01-svg.github.io/Havo-sifati/"}],
+              [{text:"🌦️ 3 kunlik yog‘in va harorat", url:"https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"}],
+              [{text:"🌧️ 7 kunlik jami yog‘in", url:"https://nasriddinovx01-svg.github.io/meteo-map/"}],
+              [{text:"🌡️ 7 kunlik harorat", url:"https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"}]
             ]}}' \
           | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- > sent.json
           jq '{ok, id: .result.message_id, error: .description}' sent.json
@@ -73,7 +71,7 @@ jobs:
         run: |
           jq -n --arg chat "$CHAT" --arg u "$PANEL_LINK" '{
             chat_id: $chat,
-            text: "🌦 Meteo Kuzatuv — barcha xaritalar bir joyda: havo sifati, yog‘in va qor, harorat, 3D globus.",
+            text: "🌦 Meteo Kuzatuv — barcha xaritalar bir joyda: havo sifati, yog‘in va harorat.",
             disable_web_page_preview: true,
             reply_markup: {inline_keyboard: [[{text: "🗺️ Xaritalarni ochish", url: $u}]]}}' \
           | curl -fsS "https://api.telegram.org/bot${TOKEN}/sendMessage" -H 'Content-Type: application/json' -d @- > sent.json

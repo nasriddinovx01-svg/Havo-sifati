@@ -264,6 +264,59 @@ def fetch_radar_tile(args):
         return args, None
 
 
+# ------------------------------------------------------------- soxta nuqtalar
+# radar joylari taxminiy (lon, lat); aniq koordinata bo'lsa shu yerga yozing
+RADAR_POS = {"radar1": (69.27, 40.22), "radar2": (60.63, 41.55), "radar3": (64.42, 39.77), "radar4": (71.67, 41.00)}
+CLUTTER_KM = float(os.getenv("CLUTTER_KM", "35"))
+SPECKLE = int(os.getenv("SPECKLE_PIXELS", "6"))
+
+
+def static_pixels(frames: list) -> set:
+    """Soat davomida kadrlarning 75 foizida bir joyda turgan piksellar."""
+    if len(frames) < 6:
+        return set()
+    count: dict = {}
+    for tiles in frames:
+        for k, im in tiles.items():
+            if im is not None:
+                count[k] = count.get(k, 0) + (np.asarray(im)[..., 3] > 0).astype(np.int16)
+    out = set()
+    for (tx, ty), c in count.items():
+        ys, xs = np.nonzero(c >= 0.75 * len(frames))
+        out.update(zip((xs + tx * 256).tolist(), (ys + ty * 256).tolist()))
+    return out
+
+
+def remove_clutter(rid: str, tiles: dict, static: set = frozenset()) -> None:
+    """Mayda nuqtalar va radar markazi atrofidan chiqmaydigan dog'larni o'chiradi."""
+    arrays = {k: np.array(im) for k, im in tiles.items() if im is not None}
+    echo = set()
+    for (tx, ty), a in arrays.items():
+        ys, xs = np.nonzero(a[..., 3] > 0)
+        echo.update(zip((xs + tx * 256).tolist(), (ys + ty * 256).tolist()))
+    lon, lat = RADAR_POS[rid]
+    cx, cy = lonlat_to_px(lon, lat, RADAR_Z)
+    km_px = 156.543 * math.cos(math.radians(lat)) / 2 ** RADAR_Z
+    r2 = (CLUTTER_KM / km_px) ** 2
+    while echo:
+        stack = [echo.pop()]
+        comp = []
+        while stack:
+            x, y = stack.pop()
+            comp.append((x, y))
+            for n in ((x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                if n in echo:
+                    echo.remove(n)
+                    stack.append(n)
+        near = sum((x - cx) ** 2 + (y - cy) ** 2 <= r2 for x, y in comp)
+        fixed = len(comp) <= 150 and sum(p in static for p in comp) >= 0.6 * len(comp)
+        if len(comp) < SPECKLE or near >= 0.8 * len(comp) or fixed:
+            for x, y in comp:
+                arrays[(x // 256, y // 256)][y % 256, x % 256, 3] = 0
+    for k, a in arrays.items():
+        tiles[k] = Image.fromarray(a, "RGBA")
+
+
 # --------------------------------------------------------------------- asos xarita
 def canvas_geometry():
     px0, py0 = lonlat_to_px(BBOX[0], BBOX[3], BASE_Z)
@@ -350,7 +403,7 @@ def radar_layer(tiles: dict) -> Image.Image:
     for (x, y), img in tiles.items():
         if img is None:
             continue
-        tile = img.resize((size, size), Image.BILINEAR) if img.size != (size, size) else img
+        tile = img.resize((size, size), Image.NEAREST) if img.size != (size, size) else img
         layer.paste(tile, (x * size - ox, y * size - oy))
     return layer
 
@@ -438,16 +491,17 @@ def strong_zones(tiles_by_radar: dict, districts: list[dict], threshold: float =
         if n >= MIN_PIXELS:
             elon, elat = plon[inside], plat[inside]
             box = [float(elon.min()), float(elat.min()), float(elon.max()), float(elat.max())]
-            result[i] = {"pixels": n, "max": float(pd[inside].max()), "box": box}
+            result[i] = {"pixels": n, "max": float(pd[inside].max()), "box": box,
+                         "score": float(np.clip(pd[inside] - 10, 1, None).sum())}
     return result
 
 
 def region_lines(zones: dict, districts: list[dict]) -> str:
     groups: dict[str, list] = {}
     for i, z in zones.items():
-        groups.setdefault(districts[i]["region"], []).append((z["max"], districts[i]["name"]))
+        groups.setdefault(districts[i]["region"], []).append((z["score"], districts[i]["name"]))
     lines = []
-    for region in sorted(groups, key=lambda r: (r == "", r)):
+    for region in sorted(groups, key=lambda r: -sum(n for n, _ in groups[r])):
         names = ", ".join(n for _, n in sorted(groups[region], reverse=True) if n)
         label = region or "Tumanlar"
         if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
@@ -456,14 +510,23 @@ def region_lines(zones: dict, districts: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def is_main(z: dict) -> bool:
+    """Asosiy namli bulut: yetarlicha katta va juda kuchsiz emas."""
+    return z["pixels"] >= 15 and z["max"] >= 20
+
+
 def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
     local = slot.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
     text = (
         f"🛰 Radar ma'lumoti\n🕒 {local} (Toshkent vaqti)\n\n"
         "🌧 Radarda namga to'yingan bulutlar qayd etildi. "
         "Quyidagi hududlarda yog'ingarchilik kuzatilayotgan bo'lishi mumkin:\n"
-        + region_lines(rain, districts)
     )
+    main_z = {i: z for i, z in rain.items() if is_main(z)}
+    minor = {i: z for i, z in rain.items() if i not in main_z}
+    text += region_lines(main_z or minor, districts)
+    if main_z and minor:
+        text += "\n\n▫️ Kichik va kuchsiz belgilar:\n" + region_lines(minor, districts)
     if strong:
         text += "\n\n⛈ Kuchli yog'in kuzatilayotgan bo'lishi mumkin:\n" + region_lines(strong, districts)
     if stale_min > 20:
@@ -472,6 +535,36 @@ def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetim
 
 
 # ------------------------------------------------------------- yaqinlashtirish
+def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: list[dict]) -> Image.Image:
+    """Tanlangan joyni yuqori zoomli xaritadan qayta chizadi (kattalashtirilgan rasm emas)."""
+    ox, oy, w, h = canvas_geometry()
+    left, upper, right, lower = box
+    dz = max(0, min(3, math.ceil(math.log2(w / (right - left)))))
+    k, z = 2 ** dz, BASE_Z + dz
+    x0, y0 = int((ox + left) * k), int((oy + upper) * k)
+    cw, ch = int((right - left) * k), int((lower - upper) * k)
+    base = Image.new("RGB", (cw, ch), (226, 229, 232))
+    for tx in range(x0 // 256, (x0 + cw) // 256 + 1):
+        for ty in range(y0 // 256, (y0 + ch) // 256 + 1):
+            try:
+                r = http_get(f"https://tile.openstreetmap.org/{z}/{tx}/{ty}.png", retries=1)
+                if r is not None:
+                    base.paste(Image.open(BytesIO(r.content)).convert("RGB"), (tx * 256 - x0, ty * 256 - y0))
+            except Exception as exc:  # noqa: BLE001
+                log(f"Xarita bo'lagi olinmadi: {exc}")
+    img = base.resize((w, h), Image.LANCZOS).convert("RGBA")
+    for layer in layers:
+        img = Image.alpha_composite(img, layer.resize((w, h), Image.NEAREST, box=box))
+    d = ImageDraw.Draw(img)
+    sx = w / (right - left)
+    for i in ids:
+        color = (150, 0, 150, 255) if i in strong else (40, 90, 200, 255)
+        for poly in districts[i]["polys"]:
+            pts = [lonlat_to_px(p[0], p[1], BASE_Z) for p in poly[0]]
+            d.line([((x - ox - left) * sx, (y - oy - upper) * sx) for x, y in pts], fill=color, width=3)
+    return img.convert("RGB")
+
+
 def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, districts: list[dict]) -> list[Image.Image]:
     """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatdagi joylarga silliq yaqinlashadigan kadrlar."""
     if not zones:
@@ -485,10 +578,11 @@ def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, dist
         x, y = lonlat_to_px(lon, lat, BASE_Z)
         return x - ox, y - oy
 
+    zones = {i: z for i, z in zones.items() if is_main(z)} or zones
     groups: dict[str, list[int]] = {}
     for i in zones:
         groups.setdefault(districts[i]["region"] or districts[i]["name"], []).append(i)
-    top = sorted(groups.items(), key=lambda g: (any(i in strong for i in g[1]), sum(zones[i]["pixels"] for i in g[1])), reverse=True)[:4]
+    top = sorted(groups.items(), key=lambda g: (sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])), reverse=True)[:4]
 
     out = []
     for region, ids in top:
@@ -507,10 +601,11 @@ def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, dist
         upper = min(max((y0 + y1) / 2 - ch / 2, 0), h - ch)
         target = (left, upper, left + cw, upper + ch)
 
-        names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i]["max"])[:4])
+        names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
         for t in (0.35, 0.7, 1.0):
             box = tuple(a + (b - a) * t for a, b in zip((0, 0, w, h), target))
-            img = marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB")
+            img = (sharp_view(target, layers, ids, strong, districts) if t == 1.0
+                   else marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB"))
             if t == 1.0:
                 td = ImageDraw.Draw(img)
                 td.rectangle((0, 0, w, 66), fill=(255, 255, 255))
@@ -538,7 +633,7 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
         ["ffmpeg", "-y", "-loglevel", "error",
          "-framerate", "2", "-i", str(tmp / "f_%03d.png"),
          "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-r", "25",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "25",
          "-c:a", "aac", "-b:a", "32k", "-shortest",
          "-movflags", "+faststart", str(out_mp4)],
         check=True, timeout=240,
@@ -657,6 +752,10 @@ def main() -> int:
     log(f"Olingan tile: {got}/{len(jobs)}")
     if got == 0:
         raise RuntimeError("Birorta ham radar tile olinmadi (tile manzili o'zgargan bo'lishi mumkin).")
+
+    static = {rid: static_pixels([t for (r, _), t in tiles.items() if r == rid]) for rid in RADARS}
+    for (rid, _), t in tiles.items():
+        remove_clutter(rid, t, static[rid])
 
     base = build_basemap(districts)
 

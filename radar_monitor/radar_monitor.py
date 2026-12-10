@@ -49,32 +49,84 @@ def inspect_geojson() -> dict:
 
 
 def choose_radar(page, name: str) -> None:
-    """Select a radar using visible UI; supports native and custom dropdowns."""
-    # If a native <select> exists, select by visible option.
-    for i in range(page.locator("select").count()):
-        sel = page.locator("select").nth(i)
-        try:
-            opts = sel.locator("option").all_text_contents()
-            match = next((o.strip() for o in opts if o.strip() == name), None)
-            if match:
-                sel.select_option(label=match)
-                return
-        except Exception:
-            pass
+    """Select a radar from the site's native select, including visually hidden selects."""
+    target = re.sub(r"\s+", " ", name).strip().casefold()
 
-    # The website UI in user's screenshots has a custom "Radar" dropdown.
-    # Try clicking the currently selected radar value (or the field labelled Radar).
-    current = page.get_by_text(re.compile(r"^(Bekobod|Urganch|Buxoro \(Vaisala\)|Namangan \(Vaisala\))$"), exact=True)
+    # First inspect native <select> controls. Do not click <option> elements:
+    # options are commonly hidden and Playwright correctly reports them invisible.
+    selects = page.locator("select")
+    for i in range(selects.count()):
+        sel = selects.nth(i)
+        try:
+            options = sel.locator("option").evaluate_all(
+                "els => els.map(o => ({text: (o.textContent || '').replace(/\\s+/g, ' ').trim(), value: o.value}))"
+            )
+            match = next(
+                (o for o in options if o["text"].casefold() == target),
+                None,
+            )
+            if not match:
+                continue
+
+            # select_option works on native controls even when the UI hides them.
+            sel.select_option(value=match["value"], timeout=10000)
+            page.wait_for_timeout(800)
+            selected = sel.locator("option:checked").inner_text().strip()
+            if re.sub(r"\s+", " ", selected).casefold() == target:
+                log(f"Radar tanlandi: {name} (native select)")
+                return
+        except Exception as exc:
+            log(f"Native select {i} orqali tanlash urinishi: {exc}")
+
+    # Some versions of the site keep a native select hidden and attach their
+    # map update logic to change/input events. Set the matching option and fire
+    # both events. This avoids clicking invisible <option> elements.
     try:
-        if current.count():
-            current.first.click(timeout=2500)
-        else:
-            page.get_by_text("Radar", exact=True).last.click(timeout=2500)
-        page.wait_for_timeout(700)
-        page.get_by_text(name, exact=True).last.click(timeout=3500)
+        changed = page.evaluate(
+            """target => {
+                const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                for (const select of document.querySelectorAll('select')) {
+                    const option = [...select.options].find(o => norm(o.textContent) === target);
+                    if (!option) continue;
+                    select.value = option.value;
+                    option.selected = true;
+                    select.dispatchEvent(new Event('input', {bubbles: true}));
+                    select.dispatchEvent(new Event('change', {bubbles: true}));
+                    return true;
+                }
+                return false;
+            }""",
+            target,
+        )
+        if changed:
+            page.wait_for_timeout(1200)
+            log(f"Radar tanlandi: {name} (select event)")
+            return
+    except Exception as exc:
+        log(f"Select event orqali tanlash urinishi: {exc}")
+
+    # Last fallback for a genuinely custom dropdown: click its visible control,
+    # then choose only a visible menu item (never a hidden <option> node).
+    try:
+        page.get_by_text("Radar", exact=True).last.click(timeout=5000)
+        page.wait_for_timeout(500)
+        items = page.get_by_text(name, exact=True)
+        clicked = False
+        for index in range(items.count() - 1, -1, -1):
+            item = items.nth(index)
+            if item.is_visible():
+                item.click(timeout=8000)
+                clicked = True
+                break
+        if not clicked:
+            raise RuntimeError(f"{name} uchun ko'rinadigan menyu bandi topilmadi")
+        page.wait_for_timeout(800)
+        log(f"Radar tanlandi: {name} (custom dropdown)")
         return
-    except Exception as e:
-        raise RuntimeError(f"{name}: radar dropdownini tanlash muvaffaqiyatsiz: {e}") from e
+    except Exception as exc:
+        raise RuntimeError(
+            f"{name}: radarni tanlab bo'lmadi. Sayt dropdown tuzilmasi o'zgargan bo'lishi mumkin: {exc}"
+        ) from exc
 
 
 def collect_network_log(page, path: Path) -> None:

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Meteo Kuzatuv · Menyu</title>
+<title>Meteo Kuzatuv</title>
 <link rel="icon" href="../logo.png" type="image/png">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
@@ -32,16 +32,14 @@ footer{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
     <div><h1>Meteo Kuzatuv</h1><p>O‘zbekiston ob-havo va havo sifati</p></div>
   </div>
   <div id="list"></div>
-  <footer>Ma‘lumot: ECMWF, Open-Meteo, AQICN · Meteo Kuzatuv</footer>
+  <footer>Meteo Kuzatuv</footer>
 </div>
 <script>
 const items = [
   {ic: "🌫️", t: "Havo sifati", d: "PM2.5 xaritasi, milliy me‘yor (ЎЕМ)", u: "https://nasriddinovx01-svg.github.io/Havo-sifati/"},
-  {ic: "🌧️", t: "Yog‘in va qor (video)", d: "ECMWF IFS 25 km, har 3 soatda", u: "https://nasriddinovx01-svg.github.io/Havo-sifati/yogin/"},
-  {ic: "☔", t: "Yog‘in prognozi", d: "Meteo Map Uzbekistan", u: "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"},
-  {ic: "🗓️", t: "3 kunlik yog‘in (multimodel)", d: "ECMWF, AIFS, ICON, GFS", u: "https://nasriddinovx01-svg.github.io/Yog-in-prognoz-3soat/"},
-  {ic: "🌡️", t: "Harorat prognozi", d: "1–5 dekabr xaritasi", u: "https://nasriddinovx01-svg.github.io/meteo-map/"},
-  {ic: "🌍", t: "3D globus (ECMWF)", d: "Bulutlar, yog‘in, harorat, 15 kun", u: "https://otabekvafoev92-del.github.io/ob-havo-ecmwf/"}
+  {ic: "🌦️", t: "3 kunlik yog‘in va harorat taqsimoti prognozi", d: "Har 3 soatlik xarita", u: "https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"},
+  {ic: "🌧️", t: "7 kunlik jami yog‘ingarchilik kutilmasi", d: "Hafta davomidagi yog‘in miqdori", u: "https://nasriddinovx01-svg.github.io/meteo-map/"},
+  {ic: "🌡️", t: "7 kunlik harorat kutilmasi", d: "Haftalik harorat prognozi", u: "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"}
 ];
 document.getElementById("list").innerHTML = items.map(i =>
   `<a class="card" href="${i.u}"><div class="ic">${i.ic}</div><div><b>${i.t}</b><span>${i.d}</span></div><div class="arrow">›</div></a>`).join("");

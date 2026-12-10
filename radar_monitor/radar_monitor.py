@@ -1,406 +1,645 @@
 #!/usr/bin/env python3
-"""radar.meteo.uz monitoring: captures the four radar views and sends one report.
+"""radar.meteo.uz: oxirgi 60 daqiqalik radar animatsiyasi + kuchli yog'in zonalari.
 
-This version is an operational site/UI capture baseline. It does not pretend
-that a screenshot is a georeferenced radar raster: district attribution and
-60-minute radar animation require the site's actual time-frame data/API and
-radar projection metadata, which this script records for the next integration.
+Brauzer ishlatilmaydi: sayt o'zi ishlatadigan ochiq API dan to'g'ridan-to'g'ri
+foydalaniladi:
+  GET /api/radars/{radar}/frames?product=DBZH_l_cappi&date=YYYY-MM-DD
+  GET /api/tiles/{radar}/{product}/{YYYY-MM-DDTHH-MM-SS}/{z}/{x}/{y}.png
+Telegramga ikkita xabar ketadi: (1) animatsiya, (2) kuchli yog'in zonalari matni.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
-from datetime import datetime, timezone, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 
+import numpy as np
 import requests
-from PIL import Image, ImageOps, ImageDraw
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+from PIL import Image, ImageDraw, ImageFont
 
 SITE = "https://radar.meteo.uz"
-RADARS = ["Bekobod", "Urganch", "Buxoro (Vaisala)", "Namangan (Vaisala)"]
-TZ = timezone(timedelta(hours=5))
+PRODUCT = "DBZH_l_cappi"
+RADARS = {"radar1": "Bekobod", "radar2": "Urganch", "radar3": "Buxoro", "radar4": "Namangan"}
+
+UTC = timezone.utc
+TZ = timezone(timedelta(hours=5))  # Toshkent
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("OUTPUT_DIR", str(ROOT / "output")))
+CACHE = Path(os.getenv("CACHE_DIR", str(ROOT / "cache")))
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT = (os.getenv("CHAT") or os.getenv("CHAT_ID") or "@kuzatuv_meteo").strip()
-VIEWPORT = {"width": 1440, "height": 1000}
-WAIT_MS = int(os.getenv("PAGE_WAIT_MS", "18000"))
+
+RADAR_Z = int(os.getenv("RADAR_ZOOM", "6"))      # radar tile zoom (saytda shu zoom ishlaydi)
+BASE_Z = int(os.getenv("BASEMAP_ZOOM", "7"))     # asos xarita zoomi
+WINDOW_MIN = int(os.getenv("WINDOW_MINUTES", "60"))
+STEP_MIN = 5
+STRONG_DBZ = float(os.getenv("STRONG_DBZ", "40"))  # "kuchli yog'in" chegarasi
+MIN_PIXELS = int(os.getenv("MIN_PIXELS", "3"))     # shovqinni kesish
+VIDEO_WIDTH = int(os.getenv("VIDEO_WIDTH", "1280"))
+BBOX = (55.5, 36.5, 74.0, 46.0)  # lon_min, lat_min, lon_max, lat_max (O'zbekiston + atrof)
+
+HEADERS = {"User-Agent": "radar-monitor/2.0 (GitHub Actions; O'zbekiston ob-havo kanali)"}
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
+
+# radar.meteo.uz legendasi (skrinshotdan olingan ranglar -> dBZ)
+LEGEND = [
+    (5, (4, 233, 231)), (10, (1, 159, 244)), (15, (3, 0, 244)), (20, (2, 253, 2)),
+    (25, (1, 197, 1)), (30, (0, 142, 0)), (35, (253, 248, 2)), (40, (229, 188, 0)),
+    (45, (253, 149, 0)), (50, (253, 0, 0)), (55, (212, 0, 0)), (60, (188, 0, 0)),
+    (65, (248, 0, 253)), (70, (152, 84, 198)),
+]
+LEG_DBZ = np.array([d for d, _ in LEGEND], dtype=np.float32)
+LEG_RGB = np.array([c for _, c in LEGEND], dtype=np.float32)
+
+REGION_KEYS = (
+    "viloyat", "viloyat_nomi", "region", "region_name", "oblast", "province", "state",
+    "adm1_name", "adm1", "admin1", "shapegroup", "parent", "parent_name", "area",
+)
 
 
 def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def inspect_geojson() -> dict:
+# ----------------------------------------------------------------- geometriya
+def lonlat_to_px(lon: float, lat: float, z: int, ts: int = 256) -> tuple[float, float]:
+    n = (2 ** z) * ts
+    lat = max(min(lat, 85.0511), -85.0511)
+    x = (lon + 180.0) / 360.0 * n
+    y = (1.0 - math.log(math.tan(math.radians(lat)) + 1.0 / math.cos(math.radians(lat))) / math.pi) / 2.0 * n
+    return x, y
+
+
+def tile_px_to_lonlat(z: int, x: int, y: int, px: np.ndarray, py: np.ndarray, size: int):
+    n = 2 ** z
+    u = (x + (px + 0.5) / size) / n
+    v = (y + (py + 0.5) / size) / n
+    lon = u * 360.0 - 180.0
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * v))))
+    return lon, lat
+
+
+def points_in_ring(lon: np.ndarray, lat: np.ndarray, ring: list) -> np.ndarray:
+    """Vektorlashtirilgan ray-casting."""
+    inside = np.zeros(lon.shape, dtype=bool)
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i][0], ring[i][1]
+        x2, y2 = ring[(i + 1) % n][0], ring[(i + 1) % n][1]
+        if y1 == y2:
+            continue
+        cond = (y1 > lat) != (y2 > lat)
+        xint = (x2 - x1) * (lat - y1) / (y2 - y1) + x1
+        inside ^= cond & (lon < xint)
+    return inside
+
+
+def load_districts() -> list[dict]:
     path = ROOT / "districts.json"
     if not path.exists():
         raise RuntimeError("radar_monitor/districts.json topilmadi")
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("type") != "FeatureCollection" or not isinstance(data.get("features"), list):
         raise RuntimeError("districts.json GeoJSON FeatureCollection formatida emas")
-    return {
-        "features": len(data["features"]),
-        "named": sum(bool((f.get("properties") or {}).get("name")) for f in data["features"]),
-    }
 
-
-ALIASES = {
-    "Bekobod": ["bekobod", "bekabad", "бекабад", "бекобод"],
-    "Urganch": ["urganch", "urgench", "ургенч", "урганч"],
-    "Buxoro (Vaisala)": ["buxoro", "bukhara", "бухара", "бухоро"],
-    "Namangan (Vaisala)": ["namangan", "наманган"],
-}
-
-
-def norm(s: str) -> str:
-    s = (s or "").replace("\u2019", "'").replace("\u02bb", "'").replace("\u2018", "'")
-    return re.sub(r"\s+", " ", s).strip().casefold()
-
-
-def keys_for(name: str) -> list[str]:
-    return [norm(k) for k in ALIASES.get(name, [name.split()[0]])]
-
-
-def score_text(text: str, name: str) -> int:
-    """0 = no match, higher = better. Prefers exact, then 'Vaisala' variants."""
-    t = norm(text)
-    if not t:
-        return 0
-    if t == norm(name):
-        return 100
-    if not any(k in t for k in keys_for(name)):
-        return 0
-    wants_vaisala = "vaisala" in name.lower()
-    has_vaisala = "vaisala" in t
-    if wants_vaisala and has_vaisala:
-        return 80
-    if wants_vaisala != has_vaisala:
-        return 30      # Buxoro vs Buxoro (Vaisala): weak match
-    return 60
-
-
-def dump_controls(page, path: Path) -> None:
-    """Diagnostics: what selectors/buttons does the page really have?"""
-    try:
-        info = page.evaluate(
-            """() => {
-              const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-              const txt = e => (e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
-              return {
-                url: location.href,
-                selects: [...document.querySelectorAll('select')].map(s => ({
-                  id: s.id, name: s.name, cls: s.className, visible: vis(s),
-                  options: [...s.options].map(o => ({t: txt(o), v: o.value}))
-                })),
-                clickables: [...document.querySelectorAll(
-                  'button,a,[role=button],[role=tab],[role=option],[role=combobox],[role=menuitem],li,label,.dropdown,.select')]
-                  .filter(vis).map(e => ({tag: e.tagName, cls: String(e.className).slice(0, 60), t: txt(e)}))
-                  .filter(x => x.t).slice(0, 150),
-                iframes: [...document.querySelectorAll('iframe')].map(f => f.src),
-              };
-            }"""
-        )
-        path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-        log(f"Sahifa boshqaruv elementlari yozildi: {path.name}")
-    except Exception as exc:
-        log(f"dump_controls xatosi: {exc}")
-
-
-def try_select_native(page, name: str) -> bool:
-    best = None  # (score, select_index, value)
-    selects = page.locator("select")
-    for i in range(selects.count()):
-        try:
-            options = selects.nth(i).locator("option").evaluate_all(
-                "els => els.map(o => ({text: o.textContent || '', value: o.value}))"
-            )
-        except Exception:
+    feats = []
+    for f in data["features"]:
+        props = f.get("properties") or {}
+        geom = f.get("geometry") or {}
+        gtype, coords = geom.get("type"), geom.get("coordinates")
+        if gtype == "Polygon":
+            polys = [coords]
+        elif gtype == "MultiPolygon":
+            polys = coords
+        else:
             continue
-        for o in options:
-            sc = score_text(o["text"], name)
-            if sc and (best is None or sc > best[0]):
-                best = (sc, i, o["value"])
-    if not best:
-        return False
-    _, i, value = best
-    sel = selects.nth(i)
+        xs = [p[0] for poly in polys for p in poly[0]]
+        ys = [p[1] for poly in polys for p in poly[0]]
+        if not xs:
+            continue
+        if max(map(abs, xs)) > 180 or max(map(abs, ys)) > 90:
+            raise RuntimeError("districts.json koordinatalari lon/lat (EPSG:4326) emas")
+        feats.append({
+            "name": str(props.get("name") or "").strip(),
+            "props": props,
+            "polys": polys,
+            "bounds": (min(xs), min(ys), max(xs), max(ys)),
+        })
+
+    # viloyat nomi qaysi maydonda ekanini aniqlash
+    key = None
+    lower = {}
+    for f in feats:
+        for k in f["props"]:
+            lower.setdefault(k.lower(), k)
+    for cand in REGION_KEYS:
+        real = lower.get(cand)
+        if real and any(isinstance(f["props"].get(real), str) and f["props"].get(real).strip() for f in feats):
+            key = real
+            break
+    for f in feats:
+        f["region"] = str(f["props"].get(key) or "").strip() if key else ""
+    log(f"GeoJSON: {len(feats)} tuman, viloyat maydoni: {key or 'topilmadi'}")
+    if feats:
+        log(f"GeoJSON maydonlari: {sorted(feats[0]['props'].keys())}")
+    return feats
+
+
+# ------------------------------------------------------------------------ HTTP
+def http_get(url: str, params: dict | None = None, retries: int = 2, timeout: int = 25):
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            r = SESSION.get(url, params=params, timeout=timeout)
+            if r.status_code in (204, 404):
+                return None
+            if r.status_code >= 500:
+                raise RuntimeError(f"HTTP {r.status_code}")
+            r.raise_for_status()
+            return r
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            time.sleep(1 + attempt)
+    raise RuntimeError(f"{url}: {last}")
+
+
+# ----------------------------------------------------------------- radar kadrlari
+TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2})[-:](\d{2})[-:](\d{2})")
+
+
+def parse_frames(text: str) -> list[str]:
+    found = {f"{d}T{h}-{m}-{s}" for d, h, m, s in TS_RE.findall(text)}
+    if found:
+        return sorted(found)
+    # zaxira: epoch sekund/millisekund
     try:
-        sel.select_option(value=value, timeout=8000)
-    except Exception:
-        # hidden select: set value + fire events
-        sel.evaluate(
-            """(el, v) => { el.value = v;
-                el.dispatchEvent(new Event('input', {bubbles: true}));
-                el.dispatchEvent(new Event('change', {bubbles: true})); }""",
-            value,
-        )
-    page.wait_for_timeout(1200)
-    return True
+        data = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return []
+    stamps = set()
+
+    def walk(o):
+        if isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+        elif isinstance(o, (int, float)) and not isinstance(o, bool):
+            v = float(o)
+            if 1.2e12 < v < 3e12:
+                v /= 1000.0
+            if 1.2e9 < v < 3e9:
+                stamps.add(datetime.fromtimestamp(v, UTC).strftime("%Y-%m-%dT%H-%M-%S"))
+
+    walk(data)
+    return sorted(stamps)
 
 
-def click_visible_match(page, name: str) -> bool:
-    """Click the best visible element whose text matches the radar name."""
-    cands = page.locator(
-        "button, a, li, label, span, div, p, [role=button], [role=tab], [role=option], [role=menuitem]"
-    )
+def stamp_dt(stamp: str) -> datetime:
+    return datetime.strptime(stamp, "%Y-%m-%dT%H-%M-%S").replace(tzinfo=UTC)
+
+
+def get_frames(rid: str, now: datetime) -> list[tuple[datetime, str]]:
+    dates = [now.strftime("%Y-%m-%d")]
+    prev = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    if now.hour < 2:
+        dates.append(prev)
+    stamps: set[str] = set()
+    for date in dates:
+        r = http_get(f"{SITE}/api/radars/{rid}/frames", params={"product": PRODUCT, "date": date})
+        if r is None:
+            continue
+        (OUT / f"frames_{rid}_{date}.txt").write_text(r.text[:4000], encoding="utf-8")
+        stamps.update(parse_frames(r.text))
+    frames = sorted((stamp_dt(s), s) for s in stamps)
+    log(f"{rid} ({RADARS[rid]}): {len(frames)} ta kadr" + (f", oxirgi {frames[-1][1]}" if frames else ""))
+    return frames
+
+
+def pick_slots(frames_by_radar: dict) -> list[datetime]:
+    latest = max((f[-1][0] for f in frames_by_radar.values() if f), default=None)
+    if latest is None:
+        return []
+    end = latest.replace(second=0, microsecond=0)
+    end -= timedelta(minutes=end.minute % STEP_MIN)
+    n = WINDOW_MIN // STEP_MIN
+    return [end - timedelta(minutes=STEP_MIN * i) for i in range(n, -1, -1)]
+
+
+def nearest_frame(frames: list, slot: datetime, tol_s: int = 150):
     best = None
-    count = min(cands.count(), 600)
-    for i in range(count):
-        el = cands.nth(i)
+    for dt, stamp in frames:
+        d = abs((dt - slot).total_seconds())
+        if d <= tol_s and (best is None or d < best[0]):
+            best = (d, stamp)
+    return best[1] if best else None
+
+
+def radar_tile_range() -> tuple[range, range]:
+    x0, y0 = lonlat_to_px(BBOX[0], BBOX[3], RADAR_Z)
+    x1, y1 = lonlat_to_px(BBOX[2], BBOX[1], RADAR_Z)
+    return range(int(x0 // 256), int(x1 // 256) + 1), range(int(y0 // 256), int(y1 // 256) + 1)
+
+
+def fetch_radar_tile(args):
+    rid, stamp, x, y = args
+    url = f"{SITE}/api/tiles/{rid}/{PRODUCT}/{stamp}/{RADAR_Z}/{x}/{y}.png"
+    try:
+        r = http_get(url, retries=1, timeout=20)
+        if r is None:
+            return args, None
+        return args, Image.open(BytesIO(r.content)).convert("RGBA")
+    except Exception:  # noqa: BLE001
+        return args, None
+
+
+# --------------------------------------------------------------------- asos xarita
+def canvas_geometry():
+    px0, py0 = lonlat_to_px(BBOX[0], BBOX[3], BASE_Z)
+    px1, py1 = lonlat_to_px(BBOX[2], BBOX[1], BASE_Z)
+    ox, oy = int(px0), int(py0)
+    return ox, oy, int(px1) - ox + 1, int(py1) - oy + 1
+
+
+def fetch_osm_tile(args):
+    x, y = args
+    try:
+        r = http_get(f"https://tile.openstreetmap.org/{BASE_Z}/{x}/{y}.png", retries=1)
+        if r is None:
+            return args, None
+        return args, Image.open(BytesIO(r.content)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return args, None
+
+
+def build_basemap(districts: list[dict]) -> Image.Image:
+    ox, oy, w, h = canvas_geometry()
+    cache_file = CACHE / f"basemap_z{BASE_Z}.png"
+    if cache_file.exists():
         try:
-            if not el.is_visible():
+            img = Image.open(cache_file).convert("RGB")
+            if img.size == (w, h):
+                log("Asos xarita keshdan olindi")
+                return add_boundaries(img, districts)
+        except Exception:  # noqa: BLE001
+            pass
+
+    base = Image.new("RGB", (w, h), (226, 229, 232))
+    xs = range(ox // 256, (ox + w) // 256 + 1)
+    ys = range(oy // 256, (oy + h) // 256 + 1)
+    jobs = [(x, y) for x in xs for y in ys]
+    got = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for (x, y), tile in pool.map(fetch_osm_tile, jobs):
+            if tile is not None:
+                base.paste(tile, (x * 256 - ox, y * 256 - oy))
+                got += 1
+    log(f"Asos xarita: {got}/{len(jobs)} tile")
+    if got >= len(jobs) * 0.8:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        base.save(cache_file)
+    return add_boundaries(base, districts)
+
+
+def add_boundaries(img: Image.Image, districts: list[dict]) -> Image.Image:
+    """Tuman chegaralari: ingichka, och, nomsiz (nomlar asos xaritada bor)."""
+    ox, oy, _, _ = canvas_geometry()
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for f in districts:
+        for poly in f["polys"]:
+            for ring in poly:
+                pts = []
+                for lon, lat, *_ in ring:
+                    x, y = lonlat_to_px(lon, lat, BASE_Z)
+                    pts.append((x - ox, y - oy))
+                if len(pts) > 1:
+                    d.line(pts, fill=(70, 70, 70, 70), width=1)
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
+
+# ---------------------------------------------------------------------- chizish
+def font(size: int, bold: bool = False):
+    names = ["DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"]
+    for n in names:
+        for base in ("", "/usr/share/fonts/truetype/dejavu/"):
+            try:
+                return ImageFont.truetype(base + n, size)
+            except Exception:  # noqa: BLE001
                 continue
-            text = el.inner_text(timeout=300)
-        except Exception:
+    return ImageFont.load_default()
+
+
+def radar_layer(tiles: dict) -> Image.Image:
+    """Bitta radar tile'larini asos xarita koordinatalariga joylab, alpha qatlam qaytaradi."""
+    ox, oy, w, h = canvas_geometry()
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    scale = 2 ** (BASE_Z - RADAR_Z)
+    size = 256 * scale
+    for (x, y), img in tiles.items():
+        if img is None:
             continue
-        if len(text) > 60:      # skip big containers
+        tile = img.resize((size, size), Image.BILINEAR) if img.size != (size, size) else img
+        layer.paste(tile, (x * size - ox, y * size - oy))
+    return layer
+
+
+def draw_frame(base: Image.Image, layers: list[Image.Image], slot: datetime) -> Image.Image:
+    img = base.convert("RGBA")
+    for layer in layers:
+        img = Image.alpha_composite(img, layer)
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+
+    local = slot.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
+    title = f"Radar · {local} (Toshkent)  ·  {slot.strftime('%H:%M')} UTC"
+    f1 = font(22, True)
+    tw = d.textlength(title, font=f1)
+    d.rounded_rectangle((12, 12, 12 + tw + 24, 12 + 40), radius=8, fill=(255, 255, 255, 225))
+    d.text((24, 20), title, font=f1, fill=(20, 24, 30, 255))
+
+    # legenda
+    lx, ly, cw, ch = 14, h - 70, 30, 16
+    d.rounded_rectangle((lx - 8, ly - 26, lx + cw * len(LEGEND) + 8, ly + ch + 24), radius=8, fill=(255, 255, 255, 225))
+    f2 = font(13)
+    d.text((lx, ly - 22), "Reflektivlik (dBZ)", font=f2, fill=(20, 24, 30, 255))
+    for i, (dbz, rgb) in enumerate(LEGEND):
+        d.rectangle((lx + i * cw, ly, lx + (i + 1) * cw - 1, ly + ch), fill=rgb + (255,))
+        if dbz % 10 == 0 or dbz == 5:
+            d.text((lx + i * cw, ly + ch + 3), f"{dbz}" + ("+" if dbz == 70 else ""), font=f2, fill=(20, 24, 30, 255))
+
+    f3 = font(12)
+    note = "© OpenStreetMap contributors · radar.meteo.uz"
+    nw = d.textlength(note, font=f3)
+    d.rectangle((w - nw - 14, h - 22, w, h), fill=(255, 255, 255, 200))
+    d.text((w - nw - 7, h - 19), note, font=f3, fill=(40, 40, 40, 255))
+    return img.convert("RGB")
+
+
+# ----------------------------------------------------------------------- tahlil
+def tile_dbz(img: Image.Image):
+    """RGBA tile -> (dbz massivi (nan = yo'q))."""
+    a = np.asarray(img, dtype=np.float32)
+    rgb, alpha = a[..., :3], a[..., 3]
+    dist = np.sqrt(((rgb[:, :, None, :] - LEG_RGB[None, None, :, :]) ** 2).sum(-1))
+    idx = dist.argmin(-1)
+    ok = (alpha >= 200) & (dist.min(-1) <= 70)
+    dbz = np.where(ok, LEG_DBZ[idx], np.nan)
+    return dbz
+
+
+def strong_zones(tiles_by_radar: dict, districts: list[dict]) -> dict:
+    """{district_index: {'pixels': n, 'max': dbz}} faqat kuchli yog'in uchun."""
+    pts_lon, pts_lat, pts_dbz = [], [], []
+    for tiles in tiles_by_radar.values():
+        for (x, y), img in tiles.items():
+            if img is None:
+                continue
+            dbz = tile_dbz(img)
+            mask = dbz >= STRONG_DBZ
+            if not mask.any():
+                continue
+            py, px = np.nonzero(mask)
+            lon, lat = tile_px_to_lonlat(RADAR_Z, x, y, px, py, img.width)
+            pts_lon.append(lon)
+            pts_lat.append(lat)
+            pts_dbz.append(dbz[py, px])
+    if not pts_lon:
+        return {}
+    lon = np.concatenate(pts_lon)
+    lat = np.concatenate(pts_lat)
+    dbz = np.concatenate(pts_dbz)
+
+    result = {}
+    for i, f in enumerate(districts):
+        x0, y0, x1, y1 = f["bounds"]
+        m = (lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)
+        if not m.any():
             continue
-        sc = score_text(text, name)
-        if sc and (best is None or sc >= best[0]):
-            best = (sc, el)
-    if not best:
-        return False
-    best[1].click(timeout=5000)
-    page.wait_for_timeout(1200)
-    return True
+        plon, plat, pd = lon[m], lat[m], dbz[m]
+        inside = np.zeros(plon.shape, dtype=bool)
+        for poly in f["polys"]:
+            cur = points_in_ring(plon, plat, poly[0])
+            for hole in poly[1:]:
+                cur &= ~points_in_ring(plon, plat, hole)
+            inside |= cur
+        n = int(inside.sum())
+        if n >= MIN_PIXELS:
+            result[i] = {"pixels": n, "max": float(pd[inside].max())}
+    return result
 
 
-def open_possible_dropdown(page) -> None:
-    """Try common triggers that open a custom dropdown (all optional, short timeouts)."""
-    for sel in (
-        "[role=combobox]", "[aria-haspopup]", ".dropdown-toggle", ".select2-selection",
-        ".v-select", ".ant-select", ".MuiSelect-select", "text=/radar/i",
-    ):
-        try:
-            loc = page.locator(sel).first
-            if loc.count() and loc.is_visible():
-                loc.click(timeout=2000)
-                page.wait_for_timeout(500)
-                return
-        except Exception:
-            continue
+def zones_message(zones: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
+    local = slot.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
+    head = f"⛈ Kuchli yog'in zonalari\n🕒 {local} (Toshkent vaqti)\n"
+    if not zones:
+        text = head + "\n✅ Hozircha kuchli yog'in zonalari aniqlanmadi."
+    else:
+        groups: dict[str, list] = {}
+        for i, z in zones.items():
+            groups.setdefault(districts[i]["region"], []).append((z["max"], districts[i]["name"]))
+        lines = []
+        for region in sorted(groups, key=lambda r: (r == "", r)):
+            names = ", ".join(n for _, n in sorted(groups[region], reverse=True) if n)
+            label = region if region else "Tumanlar"
+            if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
+                label += " viloyati"
+            lines.append(f"📍 {label}: {names}")
+        text = head + "\n" + "\n".join(lines)
+    if stale_min > 20:
+        text += f"\n\n⚠️ Radar ma'lumoti {stale_min} daqiqa oldin yangilangan."
+    text += "\n\nManba: radar.meteo.uz"
+    return text[:4000]
 
 
-def choose_radar(page, name: str) -> None:
-    errors = []
-    for label, fn in (
-        ("native select", lambda: try_select_native(page, name)),
-        ("visible element", lambda: click_visible_match(page, name)),
-        ("dropdown -> element", lambda: (open_possible_dropdown(page), click_visible_match(page, name))[1]),
-    ):
-        try:
-            if fn():
-                log(f"Radar tanlandi: {name} ({label})")
-                return
-        except Exception as exc:
-            errors.append(f"{label}: {str(exc).splitlines()[0]}")
-    raise RuntimeError(
-        f"{name}: radarni tanlab bo'lmadi (sayt tuzilmasi o'zgargan bo'lishi mumkin). "
-        f"debug_controls.json faylini tekshiring. {' | '.join(errors)}"
-    )
+# ------------------------------------------------------------------------ video
+def make_video(frames: list[Image.Image], out_mp4: Path) -> Path:
+    tmp = OUT / "frames"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    ratio = VIDEO_WIDTH / frames[0].width
+    size = (VIDEO_WIDTH - VIDEO_WIDTH % 2, int(frames[0].height * ratio) // 2 * 2)
+    seq = frames + [frames[-1]] * 3  # oxirgi kadr biroz ushlab turiladi
+    for i, fr in enumerate(seq):
+        fr.resize(size, Image.LANCZOS).save(tmp / f"f_{i:03d}.png")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-framerate", "2", "-i", str(tmp / "f_%03d.png"),
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart", str(out_mp4)],
+            check=True, timeout=240,
+        )
+        return out_mp4
+    except Exception as exc:  # noqa: BLE001
+        log(f"ffmpeg ishlamadi ({exc}); GIF yaratiladi")
+    gif = out_mp4.with_suffix(".gif")
+    small = [fr.resize((900, int(fr.height * 900 / fr.width))).convert("P", palette=Image.ADAPTIVE) for fr in seq]
+    small[0].save(gif, save_all=True, append_images=small[1:], duration=500, loop=0, optimize=True)
+    return gif
 
 
-def collect_network_log(page, path: Path) -> None:
-    # Browser requests are captured by the event handler in main().
-    path.write_text(json.dumps(NETWORK_EVENTS[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-NETWORK_EVENTS: list[dict] = []
-
-
-def capture_all() -> tuple[list[Path], list[str]]:
-    OUT.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(TZ).strftime("%Y%m%d_%H%M")
-    shots: list[Path] = []
-    failed: list[str] = []
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        try:
-            page = browser.new_page(viewport=VIEWPORT, device_scale_factor=1, timezone_id="Asia/Tashkent")
-            page.on("request", lambda req: NETWORK_EVENTS.append({
-                "kind": "request", "url": req.url, "resource_type": req.resource_type
-            }) if any(k in req.url.lower() for k in ("radar", "wms", "wmts", "tile", "api", "map")) else None)
-            page.on("response", lambda res: NETWORK_EVENTS.append({
-                "kind": "response", "url": res.url, "status": res.status,
-                "content_type": res.headers.get("content-type", "")
-            }) if any(k in res.url.lower() for k in ("radar", "wms", "wmts", "tile", "api", "map")) else None)
-
-            page.goto(SITE, wait_until="domcontentloaded", timeout=120000)
-            page.wait_for_timeout(WAIT_MS)
-            page.screenshot(path=str(OUT / "debug_initial.png"), full_page=True)
-            dump_controls(page, OUT / "debug_controls.json")
-
-            for radar in RADARS:
-                slug = re.sub(r"[^a-z0-9]+", "_", radar.lower()).strip("_")
-                try:
-                    choose_radar(page, radar)
-                    page.wait_for_timeout(WAIT_MS)
-                    out = OUT / f"{stamp}_{slug}.png"
-                    page.screenshot(path=str(out), full_page=True)
-                    shots.append(out)
-                    log(f"Captured: {radar} -> {out.name}")
-                except Exception as exc:
-                    # One bad radar must not kill the whole run.
-                    failed.append(radar)
-                    log(f"XATO ({radar}): {exc}")
-                    try:
-                        page.screenshot(path=str(OUT / f"debug_fail_{slug}.png"), full_page=True)
-                        dump_controls(page, OUT / f"debug_controls_{slug}.json")
-                    except Exception:
-                        pass
-        finally:
-            browser.close()
-
-    collect_network_log(None, OUT / "network_requests.json")
-    if not shots:
-        raise RuntimeError("Birorta ham radar tasviri olinmadi. debug_*.png/json fayllarini tekshiring.")
-    return shots, failed
-
-
-def make_contact_sheet(shots: list[Path]) -> Path:
-    """One combined overview image; not a time animation or geo-mosaic."""
-    thumbs = []
-    for p in shots:
-        im = Image.open(p).convert("RGB")
-        im.thumbnail((900, 620))
-        canvas = Image.new("RGB", (920, 670), "white")
-        canvas.paste(im, ((920 - im.width) // 2, 35))
-        draw = ImageDraw.Draw(canvas)
-        draw.text((16, 10), p.stem, fill="black")
-        thumbs.append(canvas)
-    sheet = Image.new("RGB", (1840, 1340), "#20242b")
-    for i, im in enumerate(thumbs):
-        sheet.paste(im, ((i % 2) * 920, (i // 2) * 670))
-    path = OUT / "radar_all_four.png"
-    sheet.save(path, quality=90)
-    return path
-
-
-
+# ---------------------------------------------------------------------- Telegram
 def telegram_api(method: str, data: dict, files: dict | None = None) -> dict:
-    """Telegram Bot API helper with explicit error reporting."""
     if not TOKEN:
         raise RuntimeError(
-            "TELEGRAM_BOT_TOKEN topilmadi: workflow (.yml) ichida env bo'limiga "
+            "TELEGRAM_BOT_TOKEN topilmadi: workflow (.yml) env bo'limiga "
             "TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }} qo'shing"
         )
     if not CHAT:
         raise RuntimeError("CHAT bo'sh: workflow env ichida CHAT ko'rsating")
     url = f"https://api.telegram.org/bot{TOKEN}/{method}"
-    response = requests.post(url, data=data, files=files, timeout=180)
+    resp = requests.post(url, data=data, files=files, timeout=300)
     try:
-        payload = response.json()
-    except Exception as exc:
-        raise RuntimeError(f"Telegram javobi JSON emas: HTTP {response.status_code}") from exc
-    if not response.ok or not payload.get("ok"):
-        raise RuntimeError(
-            f"Telegram {method} xatosi: {payload.get('description', response.status_code)}"
-        )
+        payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Telegram javobi JSON emas: HTTP {resp.status_code}") from exc
+    if not resp.ok or not payload.get("ok"):
+        raise RuntimeError(f"Telegram {method} xatosi: {payload.get('description', resp.status_code)}")
     return payload
 
 
-def telegram_send_message(text: str) -> None:
-    telegram_api("sendMessage", {
-        "chat_id": CHAT,
-        "text": text,
-        "disable_web_page_preview": "true",
-    })
+def send_text(text: str) -> None:
+    telegram_api("sendMessage", {"chat_id": CHAT, "text": text, "disable_web_page_preview": "true"})
 
 
-def telegram_send_photo(photo: Path, caption: str) -> None:
-    with photo.open("rb") as f:
+def send_animation(path: Path, caption: str, size: tuple[int, int]) -> None:
+    field = "animation"
+    mime = "video/mp4" if path.suffix == ".mp4" else "image/gif"
+    with path.open("rb") as f:
+        telegram_api(
+            "sendAnimation",
+            {"chat_id": CHAT, "caption": caption, "width": size[0], "height": size[1]},
+            {field: (path.name, f, mime)},
+        )
+
+
+def send_photo(path: Path, caption: str) -> None:
+    with path.open("rb") as f:
         telegram_api("sendPhoto", {"chat_id": CHAT, "caption": caption}, {"photo": f})
 
 
-def telegram_send_animation(animation: Path, caption: str) -> None:
-    with animation.open("rb") as f:
-        telegram_api(
-            "sendAnimation",
-            {"chat_id": CHAT, "caption": caption},
-            {"animation": f},
-        )
-
-
-def build_status_message(now: datetime, geo: dict, shots: list[Path], failed: list[str] | None = None) -> str:
-    stamp = now.strftime("%d.%m.%Y")
-    clock = now.strftime("%H:%M")
-    return (
-        "📡 RADAR MONITORING\n"
-        f"📅 Sana: {stamp}\n"
-        f"🕒 Kuzatuv vaqti: {clock}\n"
-        "⏱ Yangilanish: har 20 daqiqada\n"
-        "🛰 Radarlar: Bekobod, Urganch, Buxoro, Namangan\n"
-        f"🖼 Olingan radar tasvirlari: {len(shots)} ta\n"
-        + (f"❗ Olinmadi: {', '.join(failed)}\n" if failed else "") +
-        f"🗺 Tumanlar bazasi: {geo['features']} ta hududiy obyekt tekshirildi\n\n"
-        "⚠️ Eslatma: hozirgi kod radar sahifalarining tasvirlarini oladi. "
-        "Radar kadrlarining vaqt qatori va geografik koordinata/proyeksiyasi "
-        "aniqlanmagani sababli tumanlar bo‘yicha yog‘in aks-sadosi xulosasi "
-        "hamda oxirgi 60 daqiqalik haqiqiy radar animatsiyasi hali hisoblanmaydi.\n\n"
-        "Manba: radar.meteo.uz"
-    )
-
-
+# -------------------------------------------------------------------------- main
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    geo = inspect_geojson()
-    log(f"GeoJSON: {geo['features']} features, {geo['named']} nomlangan")
+    districts = load_districts()
+    now = datetime.now(UTC)
 
-    shots, failed = capture_all()
-    combined = make_contact_sheet(shots)
-    now_dt = datetime.now(TZ)
-    message = build_status_message(now_dt, geo, shots, failed)
-
-    # Text is always sent. The overview image is sent as a separate Telegram photo.
-    telegram_send_message(message)
-    log("Telegramga matnli radar hisoboti yuborildi.")
-
-    # If a verified radar animation is later generated by the frame processor,
-    # send it as an animation. Never relabel a collage of different radars as animation.
-    animation = OUT / "radar_60min.gif"
-    if animation.exists() and animation.stat().st_size > 0:
-        telegram_send_animation(animation, "🎞 Oxirgi 60 daqiqalik radar animatsiyasi")
-        log("Telegramga radar animatsiyasi yuborildi.")
-    else:
-        telegram_send_photo(
-            combined,
-            f"📡 Radarlarning joriy ko‘rinishi — {now_dt.strftime('%d.%m.%Y %H:%M')}",
+    frames_by_radar = {rid: get_frames(rid, now) for rid in RADARS}
+    slots = pick_slots(frames_by_radar)
+    if not slots:
+        raise RuntimeError(
+            "Radar kadrlari topilmadi. output/frames_*.txt faylini tekshiring "
+            "(API javob formati o'zgargan bo'lishi mumkin)."
         )
-        log("Telegramga umumiy radar tasviri yuborildi (animatsiya fayli mavjud emas).")
+
+    # har bir slot uchun har bir radardan eng yaqin kadr
+    selection = {
+        slot: {rid: nearest_frame(fr, slot) for rid, fr in frames_by_radar.items()}
+        for slot in slots
+    }
+
+    xr, yr = radar_tile_range()
+    jobs = [
+        (rid, stamp, x, y)
+        for slot, per in selection.items()
+        for rid, stamp in per.items() if stamp
+        for x in xr for y in yr
+    ]
+    log(f"Tile so'rovlari: {len(jobs)}")
+    tiles: dict = {}
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for (rid, stamp, x, y), img in pool.map(fetch_radar_tile, jobs):
+            tiles.setdefault((rid, stamp), {})[(x, y)] = img
+    got = sum(1 for d in tiles.values() for im in d.values() if im is not None)
+    log(f"Olingan tile: {got}/{len(jobs)}")
+    if got == 0:
+        raise RuntimeError("Birorta ham radar tile olinmadi (tile manzili o'zgargan bo'lishi mumkin).")
+
+    base = build_basemap(districts)
+
+    frames_img: list[Image.Image] = []
+    used_slots: list[datetime] = []
+    for slot in slots:
+        layers = []
+        for rid, stamp in selection[slot].items():
+            t = tiles.get((rid, stamp)) if stamp else None
+            if t and any(im is not None for im in t.values()):
+                layers.append(radar_layer(t))
+        if not layers:
+            continue
+        frames_img.append(draw_frame(base, layers, slot))
+        used_slots.append(slot)
+    if not frames_img:
+        raise RuntimeError("Animatsiya uchun kadr yig'ilmadi.")
+
+    last_slot = used_slots[-1]
+    frames_img[-1].save(OUT / "radar_last.png")
+
+    # tahlil: oxirgi kadr
+    last_tiles = {
+        rid: tiles[(rid, stamp)]
+        for rid, stamp in selection[last_slot].items()
+        if stamp and (rid, stamp) in tiles
+    }
+    zones = strong_zones(last_tiles, districts)
+    latest = max(f[-1][0] for f in frames_by_radar.values() if f)
+    stale_min = int((now - latest).total_seconds() // 60)
+    message = zones_message(zones, districts, last_slot, stale_min)
+    log(message)
+
+    mp4 = OUT / "radar_60min.mp4"
+    video_error = None
+    try:
+        video = make_video(frames_img, mp4)
+        first = used_slots[0].astimezone(TZ).strftime("%H:%M")
+        lastt = last_slot.astimezone(TZ).strftime("%H:%M")
+        caption = f"📡 Radar animatsiyasi: {first}–{lastt} (Toshkent vaqti), har 5 daqiqada"
+        if stale_min > 20:
+            caption += f"\n⚠️ Oxirgi kadr {stale_min} daqiqa oldingi"
+        ratio = VIDEO_WIDTH / frames_img[0].width
+        send_animation(video, caption, (VIDEO_WIDTH, int(frames_img[0].height * ratio)))
+        log("Animatsiya yuborildi.")
+    except Exception as exc:  # noqa: BLE001
+        video_error = exc
+        log(f"Animatsiya xatosi: {exc}")
+        try:
+            send_photo(OUT / "radar_last.png", "📡 Radarning oxirgi ko'rinishi")
+        except Exception as exc2:  # noqa: BLE001
+            log(f"Rasm yuborilmadi: {exc2}")
+
+    send_text(message)
+    log("Kuchli yog'in zonalari xabari yuborildi.")
 
     report = {
-        "checked_at_tashkent": now_dt.isoformat(timespec="seconds"),
-        "source": SITE,
-        "radars_captured": len(shots),
-        "radars_failed": failed,
-        "combined_image": combined.name,
-        "geojson": geo,
-        "telegram": {
-            "message_sent": True,
-            "animation_sent": (OUT / "radar_60min.gif").exists(),
-            "photo_sent": not (OUT / "radar_60min.gif").exists(),
-        },
-        "limitations": [
-            "Haqiqiy 60 daqiqalik animatsiya uchun radar time-frame endpointi aniqlanishi kerak.",
-            "Tuman kesimidagi aniqlash uchun radar raster koordinata/proyeksiya metama'lumoti kerak.",
-            "Ushbu versiya tumanlar bo‘yicha yog‘in mavjudligini aniqlamaydi."
-        ]
+        "checked_at_tashkent": datetime.now(TZ).isoformat(timespec="seconds"),
+        "frames_in_animation": len(frames_img),
+        "window": [used_slots[0].isoformat(), last_slot.isoformat()],
+        "strong_dbz": STRONG_DBZ,
+        "strong_districts": [
+            {"region": districts[i]["region"], "name": districts[i]["name"], **z} for i, z in zones.items()
+        ],
+        "video_error": str(video_error) if video_error else None,
     }
-    (OUT / "run_report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    return 0
+    (OUT / "run_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 1 if video_error else 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / "error.txt").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
         log(f"ERROR: {type(exc).__name__}: {exc}")

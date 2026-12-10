@@ -528,7 +528,7 @@ def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetim
                  "(qisqa muddatli, mahalliy):\n" + region_lines(strong, districts))
     if stale_min > 20:
         text += f"\n\n⚠️ Radar ma'lumoti {stale_min} daqiqa oldin yangilangan."
-    return text + "\n\nradar.meteo.uz"
+    return text + "\n\nOʻzgidromet | radar.meteo.uz"
 
 
 
@@ -689,8 +689,35 @@ def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: lis
     return img.convert("RGB")
 
 
-def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, districts: list[dict]) -> list[Image.Image]:
-    """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatdagi joylarga silliq yaqinlashadigan kadrlar."""
+FPS = 10          # video kadr tezligi (silliq yaqinlashish uchun)
+MAIN_HOLD = 5     # asosiy animatsiya kadri: 5 / 10 = 0.5 soniya
+ZOOM_STEPS = int(os.getenv("ZOOM_STEPS", "14"))  # yaqinlashish/uzoqlashish kadrlari soni
+ZOOM_HOLD_S = float(os.getenv("ZOOM_HOLD_SECONDS", "3"))
+
+
+def _ease(t: float) -> float:
+    """Silliq boshlanib, silliq to'xtaydigan harakat (ease-in-out)."""
+    return t * t * (3 - 2 * t)
+
+
+def _lerp_box(target: tuple, t: float, w: int, h: int) -> tuple:
+    # masshtab (kenglik) logarifmik interpolyatsiya qilinadi: zoom bir tekisda ko'rinadi
+    tw, th = target[2] - target[0], target[3] - target[1]
+    cw = w * (tw / w) ** t
+    ch = h * (th / h) ** t
+    # markaz esa to'g'ri chiziq bo'ylab siljiydi
+    cx = w / 2 + ((target[0] + target[2]) / 2 - w / 2) * t
+    cy = h / 2 + ((target[1] + target[3]) / 2 - h / 2) * t
+    left = min(max(cx - cw / 2, 0), w - cw)
+    upper = min(max(cy - ch / 2, 0), h - ch)
+    return (left, upper, left + cw, upper + ch)
+
+
+def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, districts: list[dict]) -> list:
+    """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatga silliq yaqinlashadi, ushlab turadi, qaytib uzoqlashadi.
+
+    Qaytaradi: [(kadr, necha_marta_takrorlanadi), ...]
+    """
     if not zones:
         return []
     full = base.convert("RGBA")
@@ -708,7 +735,7 @@ def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, dist
         groups.setdefault(districts[i]["region"] or districts[i]["name"], []).append(i)
     top = sorted(groups.items(), key=lambda g: (sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])), reverse=True)[:4]
 
-    out = []
+    out: list = []
     for region, ids in top:
         marked = full.copy()
         d = ImageDraw.Draw(marked)
@@ -726,18 +753,37 @@ def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, dist
         target = (left, upper, left + cw, upper + ch)
 
         names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
-        for t in (0.35, 0.7, 1.0):
-            box = tuple(a + (b - a) * t for a, b in zip((0, 0, w, h), target))
-            img = (sharp_view(target, layers, ids, strong, districts) if t == 1.0
-                   else marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB"))
-            if t == 1.0:
-                td = ImageDraw.Draw(img)
-                td.rectangle((0, 0, w, 66), fill=(255, 255, 255))
-                td.text((14, 8), ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region}", font=font(24, True), fill=(180, 0, 0))
-                td.text((14, 40), names, font=font(17), fill=(20, 24, 30))
-                out += [img] * 6  # 3 soniya ushlab turiladi
-            else:
-                out.append(img)
+        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region}"
+
+        def label(img: Image.Image) -> Image.Image:
+            td = ImageDraw.Draw(img)
+            td.rectangle((0, 0, w, 66), fill=(255, 255, 255))
+            td.text((14, 8), title, font=font(24, True), fill=(180, 0, 0))
+            td.text((14, 40), names, font=font(17), fill=(20, 24, 30))
+            return img
+
+        # 1) yaqinlashish: ZOOM_STEPS ta kadr, har biri alohida (takrorlanmaydi)
+        steps = []
+        for n in range(1, ZOOM_STEPS + 1):
+            box = _lerp_box(target, _ease(n / ZOOM_STEPS), w, h)
+            steps.append(marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB"))
+        out += [(im, 1) for im in steps]
+
+        # 2) yuqori aniqlikdagi (qayta chizilgan) kadr: bir necha kadr ichida yumshoq almashadi
+        try:
+            sharp = label(sharp_view(target, layers, ids, strong, districts))
+        except Exception as exc:  # noqa: BLE001
+            log(f"sharp_view xatosi ({region}): {exc}")
+            sharp = label(steps[-1].copy())
+        for a_ in (0.33, 0.66):
+            out.append((Image.blend(steps[-1], sharp, a_), 1))
+        out.append((sharp, max(1, int(ZOOM_HOLD_S * FPS))))
+
+        # 3) uzoqlashish: boshlang'ich ko'rinishga qaytish (keyingi viloyatga sakramaslik uchun)
+        for n in range(1, ZOOM_STEPS + 1):
+            box = _lerp_box(target, _ease(1 - n / ZOOM_STEPS), w, h)
+            out.append((marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB"), 1))
+        out.append((full.convert("RGB"), 3))
     return out
 
 
@@ -749,13 +795,20 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
     tmp.mkdir(parents=True)
     ratio = VIDEO_WIDTH / frames[0].width
     size = (VIDEO_WIDTH - VIDEO_WIDTH % 2, int(frames[0].height * ratio) // 2 * 2)
-    seq = frames + [frames[-1]] * 3 + (tail or [])  # oxirida kuchli zonalar
-    for i, fr in enumerate(seq):
-        fr.resize(size, Image.LANCZOS).save(tmp / f"f_{i:03d}.png")
+    # (kadr, takror) juftliklari: asosiy kadrlar 0.5 s, yaqinlashish kadrlari 0.1 s
+    seq = [(fr, MAIN_HOLD) for fr in frames] + [(frames[-1], MAIN_HOLD * 3)] + list(tail or [])
+    n = 0
+    for fr, count in seq:
+        first = tmp / f"f_{n:04d}.png"
+        fr.resize(size, Image.LANCZOS).save(first)
+        n += 1
+        for _ in range(count - 1):
+            shutil.copyfile(first, tmp / f"f_{n:04d}.png")
+            n += 1
     # Ovoz treki bo'lmasa Telegram MP4 ni GIF qilib ko'rsatadi
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error",
-         "-framerate", "2", "-i", str(tmp / "f_%03d.png"),
+         "-framerate", str(FPS), "-i", str(tmp / "f_%04d.png"),
          "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "25",
          "-c:a", "aac", "-b:a", "32k", "-shortest",

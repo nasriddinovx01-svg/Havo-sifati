@@ -9,6 +9,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: radar_monitor
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,5 +31,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: radar-diagnostics
-          path: output/
+          path: radar_monitor/output/
           if-no-files-found: warn
+          

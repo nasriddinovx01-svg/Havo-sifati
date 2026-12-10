@@ -26,7 +26,7 @@ TZ = timezone(timedelta(hours=5))
 ROOT = Path(__file__).resolve().parent
 OUT = Path(os.getenv("OUTPUT_DIR", str(ROOT / "output")))
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-CHAT = os.getenv("CHAT_ID", os.getenv("CHAT", "")).strip()
+CHAT = (os.getenv("CHAT") or os.getenv("CHAT_ID") or "@kuzatuv_meteo").strip()
 VIEWPORT = {"width": 1440, "height": 1000}
 WAIT_MS = int(os.getenv("PAGE_WAIT_MS", "18000"))
 
@@ -284,10 +284,13 @@ def make_contact_sheet(shots: list[Path]) -> Path:
 
 def telegram_api(method: str, data: dict, files: dict | None = None) -> dict:
     """Telegram Bot API helper with explicit error reporting."""
-    if not TOKEN or not CHAT:
+    if not TOKEN:
         raise RuntimeError(
-            "GitHub Secrets ichida TELEGRAM_BOT_TOKEN va CHAT_ID ko‘rsatilmagan"
+            "TELEGRAM_BOT_TOKEN topilmadi: workflow (.yml) ichida env bo'limiga "
+            "TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }} qo'shing"
         )
+    if not CHAT:
+        raise RuntimeError("CHAT bo'sh: workflow env ichida CHAT ko'rsating")
     url = f"https://api.telegram.org/bot{TOKEN}/{method}"
     response = requests.post(url, data=data, files=files, timeout=180)
     try:

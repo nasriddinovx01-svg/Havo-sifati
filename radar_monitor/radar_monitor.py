@@ -515,7 +515,7 @@ def is_main(z: dict) -> bool:
     return z["pixels"] >= 15 and z["max"] >= 20
 
 
-def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
+def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int, motion: str = "") -> str:
     local = slot.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
     text = (
         f"🛰 Radar ma'lumoti\n🕒 {local} (Toshkent vaqti)\n\n"
@@ -528,10 +528,139 @@ def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetim
     if main_z and minor:
         text += "\n\n▫️ Kichik va kuchsiz belgilar:\n" + region_lines(minor, districts)
     if strong:
-        text += "\n\n⛈ Kuchli yog'in kuzatilayotgan bo'lishi mumkin:\n" + region_lines(strong, districts)
+        text += ("\n\n🌦 Ayrim joylarda yog'in biroz kuchliroq bo'lishi mumkin "
+                 "(qisqa muddatli, mahalliy):\n" + region_lines(strong, districts))
+    text += motion
     if stale_min > 20:
         text += f"\n\n⚠️ Radar ma'lumoti {stale_min} daqiqa oldin yangilangan."
     return text + "\n\nManba: radar.meteo.uz"
+
+
+
+# ------------------------------------------------------------ harakat bahosi
+GRID = 0.05  # daraja; ~5 km
+NX = int(round((BBOX[2] - BBOX[0]) / GRID))
+NY = int(round((BBOX[3] - BBOX[1]) / GRID))
+UZ_CENTER = (64.5, 41.5)
+DIRS = ["shimol", "shimoli-sharq", "sharq", "janubi-sharq", "janub", "janubi-g'arb", "g'arb", "shimoli-g'arb"]
+LOC = {"shimol": "shimolida", "shimoli-sharq": "shimoli-sharqida", "sharq": "sharqida",
+       "janubi-sharq": "janubi-sharqida", "janub": "janubida", "janubi-g'arb": "janubi-g'arbida",
+       "g'arb": "g'arbida", "shimoli-g'arb": "shimoli-g'arbida"}
+
+
+def compass(east: float, north: float) -> str:
+    bearing = (math.degrees(math.atan2(east, north)) + 360) % 360
+    return DIRS[int(((bearing + 22.5) % 360) // 45)]
+
+
+def district_grid(districts: list[dict]) -> np.ndarray:
+    """Har bir katak qaysi tumanga tegishli (-1 = O'zbekiston tashqarisi)."""
+    g = np.full((NY, NX), -1, dtype=np.int32)
+    for i, f in enumerate(districts):
+        x0, y0, x1, y1 = f["bounds"]
+        ix0, ix1 = max(0, int((x0 - BBOX[0]) / GRID)), min(NX, int((x1 - BBOX[0]) / GRID) + 1)
+        iy0, iy1 = max(0, int((y0 - BBOX[1]) / GRID)), min(NY, int((y1 - BBOX[1]) / GRID) + 1)
+        if ix0 >= ix1 or iy0 >= iy1:
+            continue
+        yy, xx = np.mgrid[iy0:iy1, ix0:ix1]
+        lon = BBOX[0] + (xx.ravel() + 0.5) * GRID
+        lat = BBOX[1] + (yy.ravel() + 0.5) * GRID
+        inside = np.zeros(lon.shape, dtype=bool)
+        for poly in f["polys"]:
+            cur = points_in_ring(lon, lat, poly[0])
+            for hole in poly[1:]:
+                cur &= ~points_in_ring(lon, lat, hole)
+            inside |= cur
+        sub = g[iy0:iy1, ix0:ix1].ravel()
+        sub[inside & (sub < 0)] = i
+        g[iy0:iy1, ix0:ix1] = sub.reshape(iy1 - iy0, ix1 - ix0)
+    return g
+
+
+def rain_grid(tiles_by_radar: dict, thr: float = 20.0) -> np.ndarray:
+    g = np.zeros((NY, NX), dtype=bool)
+    for tiles in tiles_by_radar.values():
+        for (x, y), img in tiles.items():
+            if img is None:
+                continue
+            mask = tile_dbz(img) >= thr
+            if not mask.any():
+                continue
+            py, px = np.nonzero(mask)
+            lon, lat = tile_px_to_lonlat(RADAR_Z, x, y, px, py, img.width)
+            ix = ((lon - BBOX[0]) / GRID).astype(int)
+            iy = ((lat - BBOX[1]) / GRID).astype(int)
+            ok = (ix >= 0) & (ix < NX) & (iy >= 0) & (iy < NY)
+            g[iy[ok], ix[ok]] = True
+    return g
+
+
+def best_shift(a: np.ndarray, b: np.ndarray, maxs: int = 10):
+    """a ni qanchaga siljitsak b ga eng ko'p mos tushadi: (dx, dy, mos_ulush)."""
+    cands = sorted(((dx, dy) for dx in range(-maxs, maxs + 1) for dy in range(-maxs, maxs + 1)),
+                   key=lambda t: math.hypot(*t))
+    best, best_score = (0, 0), -1
+    for dx, dy in cands:
+        score = int((np.roll(np.roll(a, dy, 0), dx, 1) & b).sum())
+        if score > best_score:
+            best, best_score = (dx, dy), score
+    return best[0], best[1], best_score / max(1, int(a.sum()))
+
+
+def region_label(region: str) -> str:
+    label = region or "Tumanlar"
+    if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
+        label += " viloyati"
+    return label
+
+
+def motion_text(prev: np.ndarray, last: np.ndarray, dt_min: float, dgrid: np.ndarray, districts: list[dict]) -> str:
+    if dt_min < 10:
+        return ""
+    inside = dgrid >= 0
+    lines = []
+    for title, gm, is_in in (("O'zbekiston hududidagi zonalar", inside, True),
+                             ("Chegaradan tashqaridagi zonalar", ~inside, False)):
+        a, b = prev & gm, last & gm
+        if int(a.sum()) < 15 or int(b.sum()) < 15:
+            continue
+        dx, dy, frac = best_shift(a, last)
+        if frac < 0.25:
+            lines.append(f"• {title}: harakat yo'nalishini aniq baholab bo'lmadi.")
+            continue
+        km_e = dx * GRID * 111.0 * math.cos(math.radians(UZ_CENTER[1]))
+        km_n = dy * GRID * 111.0
+        speed = math.hypot(km_e, km_n) / (dt_min / 60.0)
+        iy, ix = np.nonzero(b)
+        clon = BBOX[0] + (ix.mean() + 0.5) * GRID
+        clat = BBOX[1] + (iy.mean() + 0.5) * GRID
+        where = ""
+        if not is_in:
+            d = compass((clon - UZ_CENTER[0]) * math.cos(math.radians(UZ_CENTER[1])), clat - UZ_CENTER[1])
+            where = f" (O'zbekistonning {LOC[d]})"
+        if speed < 8:
+            lines.append(f"• {title}{where}: deyarli joyida turibdi.")
+            continue
+        d = compass(km_e, km_n)
+        d = compass(km_e, km_n)
+        txt = f"• {title}{where}: {d} tomon yo'nalgan."
+        k = 60.0 / dt_min
+        fy, fx = iy + int(round(dy * k)), ix + int(round(dx * k))
+        ok = (fx >= 0) & (fx < NX) & (fy >= 0) & (fy < NY)
+        hit = dgrid[fy[ok], fx[ok]]
+        hit = hit[hit >= 0]
+        regs: dict[str, int] = {}
+        for i in hit:
+            regs[districts[i]["region"]] = regs.get(districts[i]["region"], 0) + 1
+        top = [r for r, n in sorted(regs.items(), key=lambda t: -t[1]) if n >= 3][:3]
+        if top:
+            txt += " Keyingi soatda " + ", ".join(region_label(r) for r in top) + " tomon siljishi kutilmoqda."
+        elif not is_in:
+            txt += " O'zbekistonga kirishi kutilmayapti."
+        lines.append(txt)
+    if not lines:
+        return ""
+    return (f"\n\n🧭 Harakat yo'nalishi (taxminiy):\n" + "\n".join(lines))
 
 
 # ------------------------------------------------------------- yaqinlashtirish
@@ -787,7 +916,21 @@ def main() -> int:
     rain = strong_zones(last_tiles, districts, -100)
     latest = max(f[-1][0] for f in frames_by_radar.values() if f)
     stale_min = int((now - latest).total_seconds() // 60)
-    message = zones_message(rain, zones, districts, last_slot, stale_min)
+    motion = ""
+    try:
+        prev_slot = min((s_ for s_ in used_slots[:-1] if (last_slot - s_).total_seconds() >= 25 * 60),
+                        key=lambda s_: abs((last_slot - s_).total_seconds() - 30 * 60), default=None)
+        if prev_slot is None and len(used_slots) > 1:
+            prev_slot = used_slots[0]
+        if prev_slot is not None:
+            prev_tiles = {rid: tiles[(rid, stamp)] for rid, stamp in selection[prev_slot].items()
+                          if stamp and (rid, stamp) in tiles}
+            dt_min = (last_slot - prev_slot).total_seconds() / 60.0
+            motion = motion_text(rain_grid(prev_tiles), rain_grid(last_tiles), dt_min,
+                                 district_grid(districts), districts)
+    except Exception as exc:  # noqa: BLE001
+        log(f"Harakat bahosi xatosi: {exc}")
+    message = zones_message(rain, zones, districts, last_slot, stale_min, motion)
     log(message)
     state["checked"] = now.timestamp()
     if not rain or state.get("sent_slot") == last_slot.isoformat():

@@ -1,0 +1,32 @@
+name: Radar monitoring prototype
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "2,22,42 * * * *"
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+      - name: Run radar UI capture
+        env:
+          DRY_RUN: "true"
+          OUTPUT_DIR: output
+        run: python radar_monitor.py
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar-diagnostics
+          path: output/
+          if-no-files-found: warn

@@ -659,8 +659,8 @@ def motion_text(prev: np.ndarray, last: np.ndarray, dt_min: float, dgrid: np.nda
 
 
 # ------------------------------------------------------------- yaqinlashtirish
-def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: list[dict]) -> Image.Image:
-    """Tanlangan joyni yuqori zoomli xaritadan qayta chizadi (kattalashtirilgan rasm emas)."""
+def sharp_base(box: tuple) -> Image.Image:
+    """Tanlangan joyning yuqori zoomli OSM xaritasi (bir marta olinadi)."""
     ox, oy, w, h = canvas_geometry()
     left, upper, right, lower = box
     dz = max(0, min(3, math.ceil(math.log2(w / (right - left)))))
@@ -676,7 +676,14 @@ def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: lis
                     base.paste(Image.open(BytesIO(r.content)).convert("RGB"), (tx * 256 - x0, ty * 256 - y0))
             except Exception as exc:  # noqa: BLE001
                 log(f"Xarita bo'lagi olinmadi: {exc}")
-    img = base.resize((w, h), Image.LANCZOS).convert("RGBA")
+    return base.resize((w, h), Image.LANCZOS).convert("RGBA")
+
+
+def sharp_compose(basemap: Image.Image, box: tuple, layers: list, ids: list, strong: dict, districts: list[dict]) -> Image.Image:
+    """Tayyor xarita ustiga bitta vaqtdagi radar qatlamlari va chegaralarni chizadi."""
+    ox, oy, w, h = canvas_geometry()
+    left, upper, right, lower = box
+    img = basemap.copy()
     for layer in layers:
         img = Image.alpha_composite(img, layer.resize((w, h), Image.NEAREST, box=box))
     d = ImageDraw.Draw(img)
@@ -689,10 +696,15 @@ def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: lis
     return img.convert("RGB")
 
 
+def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: list[dict]) -> Image.Image:
+    return sharp_compose(sharp_base(box), box, layers, ids, strong, districts)
+
+
 FPS = 10          # video kadr tezligi (silliq yaqinlashish uchun)
 MAIN_HOLD = 5     # asosiy animatsiya kadri: 5 / 10 = 0.5 soniya
 ZOOM_STEPS = int(os.getenv("ZOOM_STEPS", "14"))  # yaqinlashish/uzoqlashish kadrlari soni
 ZOOM_HOLD_S = float(os.getenv("ZOOM_HOLD_SECONDS", "3"))
+ZOOM_FIRST = os.getenv("ZOOM_FIRST", "0") == "1"
 
 
 def _ease(t: float) -> float:
@@ -713,17 +725,25 @@ def _lerp_box(target: tuple, t: float, w: int, h: int) -> tuple:
     return (left, upper, left + cw, upper + ch)
 
 
-def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, districts: list[dict]) -> list:
-    """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatga silliq yaqinlashadi, ushlab turadi, qaytib uzoqlashadi.
+def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict, districts: list[dict], times: list | None = None) -> list:
+    """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatga silliq yaqinlashadi, o'sha yerda
+    60 daqiqalik radar animatsiyasini ijro etadi, oxirgi kadrda to'xtaydi va uzoqlashadi.
 
+    slot_layers: har bir vaqt uchun radar qatlamlari ro'yxati (eskisidan yangisiga).
     Qaytaradi: [(kadr, necha_marta_takrorlanadi), ...]
     """
-    if not zones:
+    if not zones or not slot_layers:
         return []
-    full = base.convert("RGBA")
-    for layer in layers:
-        full = Image.alpha_composite(full, layer)
     ox, oy, w, h = canvas_geometry()
+    times = times or [""] * len(slot_layers)
+
+    def composite(layers: list) -> Image.Image:
+        img = base.convert("RGBA")
+        for layer in layers:
+            img = Image.alpha_composite(img, layer)
+        return img
+
+    full_first, full_last = composite(slot_layers[0]), composite(slot_layers[-1])
 
     def px(lon, lat):
         x, y = lonlat_to_px(lon, lat, BASE_Z)
@@ -737,13 +757,16 @@ def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, dist
 
     out: list = []
     for region, ids in top:
-        marked = full.copy()
-        d = ImageDraw.Draw(marked)
-        for i in ids:
-            for poly in districts[i]["polys"]:
-                color = (150, 0, 150, 255) if i in strong else (40, 90, 200, 255)
-                d.line([px(p[0], p[1]) for p in poly[0]], fill=color, width=2)
-        # tuman chegarasi emas, aynan belgi tushgan joy
+        def outlined(full: Image.Image) -> Image.Image:
+            m = full.copy()
+            d = ImageDraw.Draw(m)
+            for i in ids:
+                for poly in districts[i]["polys"]:
+                    color = (150, 0, 150, 255) if i in strong else (40, 90, 200, 255)
+                    d.line([px(p[0], p[1]) for p in poly[0]], fill=color, width=2)
+            return m
+
+        marked_first, marked_last = outlined(full_first), outlined(full_last)
         x0, y0 = px(min(zones[i]["box"][0] for i in ids), max(zones[i]["box"][3] for i in ids))
         x1, y1 = px(max(zones[i]["box"][2] for i in ids), min(zones[i]["box"][1] for i in ids))
         cw = min(w, max((x1 - x0) * 1.3, (y1 - y0) * 1.3 * w / h, 320))
@@ -755,35 +778,44 @@ def zoom_frames(base: Image.Image, layers: list, zones: dict, strong: dict, dist
         names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
         title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region}"
 
-        def label(img: Image.Image) -> Image.Image:
+        def label(img: Image.Image, when: str) -> Image.Image:
             td = ImageDraw.Draw(img)
             td.rectangle((0, 0, w, 66), fill=(255, 255, 255))
             td.text((14, 8), title, font=font(24, True), fill=(180, 0, 0))
             td.text((14, 40), names, font=font(17), fill=(20, 24, 30))
+            if when:
+                f = font(24, True)
+                tw = td.textlength(when, font=f)
+                td.text((w - tw - 14, 8), when, font=f, fill=(20, 24, 30))
             return img
 
-        # 1) yaqinlashish: ZOOM_STEPS ta kadr, har biri alohida (takrorlanmaydi)
+        # 1) yaqinlashish (animatsiyaning birinchi vaqtidagi kadr ustida)
         steps = []
         for n in range(1, ZOOM_STEPS + 1):
             box = _lerp_box(target, _ease(n / ZOOM_STEPS), w, h)
-            steps.append(marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB"))
+            steps.append(marked_first.resize((w, h), Image.BICUBIC, box=box).convert("RGB"))
         out += [(im, 1) for im in steps]
 
-        # 2) yuqori aniqlikdagi (qayta chizilgan) kadr: bir necha kadr ichida yumshoq almashadi
+        # 2) yaqinlashtirilgan (yuqori aniqlikdagi) ko'rinishda butun animatsiya ijro etiladi
         try:
-            sharp = label(sharp_view(target, layers, ids, strong, districts))
+            basemap = sharp_base(target)
         except Exception as exc:  # noqa: BLE001
-            log(f"sharp_view xatosi ({region}): {exc}")
-            sharp = label(steps[-1].copy())
+            log(f"sharp_base xatosi ({region}): {exc}")
+            basemap = base.convert("RGBA").resize((w, h), Image.BICUBIC, box=target)
+        zoomed = []
+        for layers, when in zip(slot_layers, times):
+            zoomed.append(label(sharp_compose(basemap, target, layers, ids, strong, districts), when))
         for a_ in (0.33, 0.66):
-            out.append((Image.blend(steps[-1], sharp, a_), 1))
-        out.append((sharp, max(1, int(ZOOM_HOLD_S * FPS))))
+            out.append((Image.blend(steps[-1], zoomed[0], a_), 1))
+        for im in zoomed[:-1]:
+            out.append((im, MAIN_HOLD))
+        out.append((zoomed[-1], max(MAIN_HOLD, int(ZOOM_HOLD_S * FPS))))
 
-        # 3) uzoqlashish: boshlang'ich ko'rinishga qaytish (keyingi viloyatga sakramaslik uchun)
+        # 3) uzoqlashish (oxirgi vaqtdagi kadr ustida)
         for n in range(1, ZOOM_STEPS + 1):
             box = _lerp_box(target, _ease(1 - n / ZOOM_STEPS), w, h)
-            out.append((marked.resize((w, h), Image.BICUBIC, box=box).convert("RGB"), 1))
-        out.append((full.convert("RGB"), 3))
+            out.append((marked_last.resize((w, h), Image.BICUBIC, box=box).convert("RGB"), 1))
+        out.append((full_last.convert("RGB"), 3))
     return out
 
 
@@ -796,7 +828,9 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
     ratio = VIDEO_WIDTH / frames[0].width
     size = (VIDEO_WIDTH - VIDEO_WIDTH % 2, int(frames[0].height * ratio) // 2 * 2)
     # (kadr, takror) juftliklari: asosiy kadrlar 0.5 s, yaqinlashish kadrlari 0.1 s
-    seq = [(fr, MAIN_HOLD) for fr in frames] + [(frames[-1], MAIN_HOLD * 3)] + list(tail or [])
+    main = [(fr, MAIN_HOLD) for fr in frames] + [(frames[-1], MAIN_HOLD * 3)]
+    # Yaqinlashtirilgan animatsiya odatda oxirida (ZOOM_FIRST=1 bo'lsa, boshida)
+    seq = list(tail or []) + main if ZOOM_FIRST else main + list(tail or [])
     n = 0
     for fr, count in seq:
         first = tmp / f"f_{n:04d}.png"
@@ -938,6 +972,7 @@ def main() -> int:
 
     frames_img: list[Image.Image] = []
     used_slots: list[datetime] = []
+    slot_layers: list[list] = []
     for slot in slots:
         layers = []
         for rid, stamp in selection[slot].items():
@@ -948,6 +983,7 @@ def main() -> int:
             continue
         frames_img.append(draw_frame(base, layers, slot))
         used_slots.append(slot)
+        slot_layers.append(layers)
     if not frames_img:
         raise RuntimeError("Animatsiya uchun kadr yig'ilmadi.")
 
@@ -977,10 +1013,8 @@ def main() -> int:
     mp4 = OUT / "radar_60min.mp4"
     video_error = None
     try:
-        last_layers = [
-            radar_layer(t) for t in last_tiles.values() if any(im is not None for im in t.values())
-        ]
-        video = make_video(frames_img, mp4, zoom_frames(base, last_layers, rain, zones, districts))
+        times = [sl.astimezone(TZ).strftime("%H:%M") for sl in used_slots]
+        video = make_video(frames_img, mp4, zoom_frames(base, slot_layers, rain, zones, districts, times))
         first = used_slots[0].astimezone(TZ).strftime("%H:%M")
         lastt = last_slot.astimezone(TZ).strftime("%H:%M")
         caption, rest = split_caption(f"📡 Animatsiya: {first}–{lastt}\n{message}")

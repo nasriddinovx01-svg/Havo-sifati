@@ -2,7 +2,7 @@ name: Radar monitoring
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # har 15 daqiqada
+    - cron: "2-59/5 * * * *"   # 25 daqiqalik oraliqni skript nazorat qiladi
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +34,13 @@ jobs:
           path: radar_monitor/cache
           key: radar-basemap-v1
 
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: radar_monitor/state
+          key: radar-state-${{ github.run_id }}
+          restore-keys: radar-state-
+
       - name: Run radar monitoring and Telegram delivery
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -41,6 +48,13 @@ jobs:
           OUTPUT_DIR: radar_monitor/output
           CACHE_DIR: radar_monitor/cache
         run: python radar_monitor/radar_monitor.py
+
+      - name: Save state
+        if: always() && hashFiles('radar_monitor/state/state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: radar_monitor/state
+          key: radar-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload diagnostics
         if: always()

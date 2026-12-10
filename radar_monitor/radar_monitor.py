@@ -5,7 +5,7 @@ Brauzer ishlatilmaydi: sayt o'zi ishlatadigan ochiq API dan to'g'ridan-to'g'ri
 foydalaniladi:
   GET /api/radars/{radar}/frames?product=DBZH_l_cappi&date=YYYY-MM-DD
   GET /api/tiles/{radar}/{product}/{YYYY-MM-DDTHH-MM-SS}/{z}/{x}/{y}.png
-Telegramga ikkita xabar ketadi: (1) animatsiya, (2) kuchli yog'in zonalari matni.
+Telegramga bitta xabar ketadi: MP4 video + izohida kuchli yog'in zonalari.
 """
 from __future__ import annotations
 
@@ -474,20 +474,17 @@ def make_video(frames: list[Image.Image], out_mp4: Path) -> Path:
     seq = frames + [frames[-1]] * 3  # oxirgi kadr biroz ushlab turiladi
     for i, fr in enumerate(seq):
         fr.resize(size, Image.LANCZOS).save(tmp / f"f_{i:03d}.png")
-    try:
-        subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-framerate", "2", "-i", str(tmp / "f_%03d.png"),
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-             "-movflags", "+faststart", str(out_mp4)],
-            check=True, timeout=240,
-        )
-        return out_mp4
-    except Exception as exc:  # noqa: BLE001
-        log(f"ffmpeg ishlamadi ({exc}); GIF yaratiladi")
-    gif = out_mp4.with_suffix(".gif")
-    small = [fr.resize((900, int(fr.height * 900 / fr.width))).convert("P", palette=Image.ADAPTIVE) for fr in seq]
-    small[0].save(gif, save_all=True, append_images=small[1:], duration=500, loop=0, optimize=True)
-    return gif
+    # Ovoz treki bo'lmasa Telegram MP4 ni GIF qilib ko'rsatadi
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-framerate", "2", "-i", str(tmp / "f_%03d.png"),
+         "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-r", "25",
+         "-c:a", "aac", "-b:a", "32k", "-shortest",
+         "-movflags", "+faststart", str(out_mp4)],
+        check=True, timeout=240,
+    )
+    return out_mp4
 
 
 # ---------------------------------------------------------------------- Telegram
@@ -514,14 +511,27 @@ def send_text(text: str) -> None:
     telegram_api("sendMessage", {"chat_id": CHAT, "text": text, "disable_web_page_preview": "true"})
 
 
-def send_animation(path: Path, caption: str, size: tuple[int, int]) -> None:
-    field = "animation"
-    mime = "video/mp4" if path.suffix == ".mp4" else "image/gif"
+def split_caption(text: str, limit: int = 1024) -> tuple[str, str]:
+    """Telegram izohi 1024 belgigacha (UTF-16 birligida). Ortig'i alohida qaytariladi."""
+    size = lambda t: len(t.encode("utf-16-le")) // 2
+    if size(text) <= limit:
+        return text, ""
+    end = min(len(text), limit)
+    while size(text[:end]) > limit:
+        end -= 1
+    pos = max(text.rfind("\n", 0, end), text.rfind(", ", 0, end) + 1)
+    if pos <= 0:
+        pos = end
+    return text[:pos].rstrip(), text[pos:].strip()
+
+
+def send_video(path: Path, caption: str, size: tuple[int, int]) -> None:
     with path.open("rb") as f:
         telegram_api(
-            "sendAnimation",
-            {"chat_id": CHAT, "caption": caption, "width": size[0], "height": size[1]},
-            {field: (path.name, f, mime)},
+            "sendVideo",
+            {"chat_id": CHAT, "caption": caption, "width": size[0], "height": size[1],
+             "supports_streaming": "true"},
+            {"video": (path.name, f, "video/mp4")},
         )
 
 
@@ -530,11 +540,33 @@ def send_photo(path: Path, caption: str) -> None:
         telegram_api("sendPhoto", {"chat_id": CHAT, "caption": caption}, {"photo": f})
 
 
+# ------------------------------------------------------------------------ holat
+STATE = ROOT / "state" / "state.json"
+CHECK_MIN = 25
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def save_state(state: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state), encoding="utf-8")
+
+
 # -------------------------------------------------------------------------- main
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    districts = load_districts()
     now = datetime.now(UTC)
+    state = load_state()
+    # jadval har 5 daqiqada uyg'otadi, tekshiruv esa har 25 daqiqada bajariladi
+    if os.getenv("GITHUB_EVENT_NAME") == "schedule" and now.timestamp() - state.get("checked", 0) < (CHECK_MIN - 1) * 60:
+        log("25 daqiqa hali o'tmadi.")
+        return 0
+    districts = load_districts()
 
     frames_by_radar = {rid: get_frames(rid, now) for rid in RADARS}
     slots = pick_slots(frames_by_radar)
@@ -598,6 +630,17 @@ def main() -> int:
     stale_min = int((now - latest).total_seconds() // 60)
     message = zones_message(zones, districts, last_slot, stale_min)
     log(message)
+    state["checked"] = now.timestamp()
+    # istalgan kuchdagi belgi (kuchsiz yog'in ham) hisobga olinadi
+    echo = sum(
+        int(np.isfinite(tile_dbz(img)).sum())
+        for per in last_tiles.values() for img in per.values() if img is not None
+    )
+    log(f"Radardagi belgi: {echo} piksel")
+    if echo < MIN_PIXELS or state.get("sent_slot") == last_slot.isoformat():
+        save_state(state)
+        log("Radarda yangi belgi yo'q, xabar yuborilmadi.")
+        return 0
 
     mp4 = OUT / "radar_60min.mp4"
     video_error = None
@@ -605,22 +648,24 @@ def main() -> int:
         video = make_video(frames_img, mp4)
         first = used_slots[0].astimezone(TZ).strftime("%H:%M")
         lastt = last_slot.astimezone(TZ).strftime("%H:%M")
-        caption = f"📡 Radar animatsiyasi: {first}–{lastt} (Toshkent vaqti), har 5 daqiqada"
-        if stale_min > 20:
-            caption += f"\n⚠️ Oxirgi kadr {stale_min} daqiqa oldingi"
+        caption, rest = split_caption(f"📡 Animatsiya: {first}–{lastt}\n{message}")
         ratio = VIDEO_WIDTH / frames_img[0].width
-        send_animation(video, caption, (VIDEO_WIDTH, int(frames_img[0].height * ratio)))
-        log("Animatsiya yuborildi.")
+        send_video(video, caption, (VIDEO_WIDTH, int(frames_img[0].height * ratio) // 2 * 2))
+        log("Video va izoh yuborildi.")
     except Exception as exc:  # noqa: BLE001
         video_error = exc
-        log(f"Animatsiya xatosi: {exc}")
+        log(f"Video xatosi: {exc}")
+        caption, rest = split_caption(message)
         try:
-            send_photo(OUT / "radar_last.png", "📡 Radarning oxirgi ko'rinishi")
+            send_photo(OUT / "radar_last.png", caption)
         except Exception as exc2:  # noqa: BLE001
             log(f"Rasm yuborilmadi: {exc2}")
+            rest = message
 
-    send_text(message)
-    log("Kuchli yog'in zonalari xabari yuborildi.")
+    if rest:  # faqat izohga sig'magan qism
+        send_text(rest)
+    state["sent_slot"] = last_slot.isoformat()
+    save_state(state)
 
     report = {
         "checked_at_tashkent": datetime.now(TZ).isoformat(timespec="seconds"),

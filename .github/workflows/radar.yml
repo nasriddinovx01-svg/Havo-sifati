@@ -1,0 +1,35 @@
+name: Radar monitoring
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Har 20 daqiqada ishga tushadi (UTC)
+    - cron: "0,20,40 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radar-monitor
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: radar_monitor/requirements.txt
+
+      - name: Install dependencies
+        working-directory: radar_monitor
+        run: |
+          python -

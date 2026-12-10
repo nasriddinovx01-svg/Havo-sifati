@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 SITE = "https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+CHAT = os.environ.get("CHAT", "").strip() or "@kuzatuv_meteo"  # air_alert.py bilan bir xil kanal (secret kerak emas)
 DRY = os.environ.get("DRY_RUN") == "true"  # sinov: video tayyorlanadi, yuborilmaydi
 TK = timezone(timedelta(hours=5))
 MM, AREA, FRAMES = 1.0, 0.03, 16  # >=1 mm/3 soat, hududning 3% i, dastlabki 48 soat

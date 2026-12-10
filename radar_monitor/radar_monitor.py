@@ -48,85 +48,160 @@ def inspect_geojson() -> dict:
     }
 
 
-def choose_radar(page, name: str) -> None:
-    """Select a radar from the site's native select, including visually hidden selects."""
-    target = re.sub(r"\s+", " ", name).strip().casefold()
+ALIASES = {
+    "Bekobod": ["bekobod", "bekabad", "бекабад", "бекобод"],
+    "Urganch": ["urganch", "urgench", "ургенч", "урганч"],
+    "Buxoro (Vaisala)": ["buxoro", "bukhara", "бухара", "бухоро"],
+    "Namangan (Vaisala)": ["namangan", "наманган"],
+}
 
-    # First inspect native <select> controls. Do not click <option> elements:
-    # options are commonly hidden and Playwright correctly reports them invisible.
+
+def norm(s: str) -> str:
+    s = (s or "").replace("\u2019", "'").replace("\u02bb", "'").replace("\u2018", "'")
+    return re.sub(r"\s+", " ", s).strip().casefold()
+
+
+def keys_for(name: str) -> list[str]:
+    return [norm(k) for k in ALIASES.get(name, [name.split()[0]])]
+
+
+def score_text(text: str, name: str) -> int:
+    """0 = no match, higher = better. Prefers exact, then 'Vaisala' variants."""
+    t = norm(text)
+    if not t:
+        return 0
+    if t == norm(name):
+        return 100
+    if not any(k in t for k in keys_for(name)):
+        return 0
+    wants_vaisala = "vaisala" in name.lower()
+    has_vaisala = "vaisala" in t
+    if wants_vaisala and has_vaisala:
+        return 80
+    if wants_vaisala != has_vaisala:
+        return 30      # Buxoro vs Buxoro (Vaisala): weak match
+    return 60
+
+
+def dump_controls(page, path: Path) -> None:
+    """Diagnostics: what selectors/buttons does the page really have?"""
+    try:
+        info = page.evaluate(
+            """() => {
+              const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+              const txt = e => (e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+              return {
+                url: location.href,
+                selects: [...document.querySelectorAll('select')].map(s => ({
+                  id: s.id, name: s.name, cls: s.className, visible: vis(s),
+                  options: [...s.options].map(o => ({t: txt(o), v: o.value}))
+                })),
+                clickables: [...document.querySelectorAll(
+                  'button,a,[role=button],[role=tab],[role=option],[role=combobox],[role=menuitem],li,label,.dropdown,.select')]
+                  .filter(vis).map(e => ({tag: e.tagName, cls: String(e.className).slice(0, 60), t: txt(e)}))
+                  .filter(x => x.t).slice(0, 150),
+                iframes: [...document.querySelectorAll('iframe')].map(f => f.src),
+              };
+            }"""
+        )
+        path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        log(f"Sahifa boshqaruv elementlari yozildi: {path.name}")
+    except Exception as exc:
+        log(f"dump_controls xatosi: {exc}")
+
+
+def try_select_native(page, name: str) -> bool:
+    best = None  # (score, select_index, value)
     selects = page.locator("select")
     for i in range(selects.count()):
-        sel = selects.nth(i)
         try:
-            options = sel.locator("option").evaluate_all(
-                "els => els.map(o => ({text: (o.textContent || '').replace(/\\s+/g, ' ').trim(), value: o.value}))"
+            options = selects.nth(i).locator("option").evaluate_all(
+                "els => els.map(o => ({text: o.textContent || '', value: o.value}))"
             )
-            match = next(
-                (o for o in options if o["text"].casefold() == target),
-                None,
-            )
-            if not match:
-                continue
+        except Exception:
+            continue
+        for o in options:
+            sc = score_text(o["text"], name)
+            if sc and (best is None or sc > best[0]):
+                best = (sc, i, o["value"])
+    if not best:
+        return False
+    _, i, value = best
+    sel = selects.nth(i)
+    try:
+        sel.select_option(value=value, timeout=8000)
+    except Exception:
+        # hidden select: set value + fire events
+        sel.evaluate(
+            """(el, v) => { el.value = v;
+                el.dispatchEvent(new Event('input', {bubbles: true}));
+                el.dispatchEvent(new Event('change', {bubbles: true})); }""",
+            value,
+        )
+    page.wait_for_timeout(1200)
+    return True
 
-            # select_option works on native controls even when the UI hides them.
-            sel.select_option(value=match["value"], timeout=10000)
-            page.wait_for_timeout(800)
-            selected = sel.locator("option:checked").inner_text().strip()
-            if re.sub(r"\s+", " ", selected).casefold() == target:
-                log(f"Radar tanlandi: {name} (native select)")
+
+def click_visible_match(page, name: str) -> bool:
+    """Click the best visible element whose text matches the radar name."""
+    cands = page.locator(
+        "button, a, li, label, span, div, p, [role=button], [role=tab], [role=option], [role=menuitem]"
+    )
+    best = None
+    count = min(cands.count(), 600)
+    for i in range(count):
+        el = cands.nth(i)
+        try:
+            if not el.is_visible():
+                continue
+            text = el.inner_text(timeout=300)
+        except Exception:
+            continue
+        if len(text) > 60:      # skip big containers
+            continue
+        sc = score_text(text, name)
+        if sc and (best is None or sc >= best[0]):
+            best = (sc, el)
+    if not best:
+        return False
+    best[1].click(timeout=5000)
+    page.wait_for_timeout(1200)
+    return True
+
+
+def open_possible_dropdown(page) -> None:
+    """Try common triggers that open a custom dropdown (all optional, short timeouts)."""
+    for sel in (
+        "[role=combobox]", "[aria-haspopup]", ".dropdown-toggle", ".select2-selection",
+        ".v-select", ".ant-select", ".MuiSelect-select", "text=/radar/i",
+    ):
+        try:
+            loc = page.locator(sel).first
+            if loc.count() and loc.is_visible():
+                loc.click(timeout=2000)
+                page.wait_for_timeout(500)
+                return
+        except Exception:
+            continue
+
+
+def choose_radar(page, name: str) -> None:
+    errors = []
+    for label, fn in (
+        ("native select", lambda: try_select_native(page, name)),
+        ("visible element", lambda: click_visible_match(page, name)),
+        ("dropdown -> element", lambda: (open_possible_dropdown(page), click_visible_match(page, name))[1]),
+    ):
+        try:
+            if fn():
+                log(f"Radar tanlandi: {name} ({label})")
                 return
         except Exception as exc:
-            log(f"Native select {i} orqali tanlash urinishi: {exc}")
-
-    # Some versions of the site keep a native select hidden and attach their
-    # map update logic to change/input events. Set the matching option and fire
-    # both events. This avoids clicking invisible <option> elements.
-    try:
-        changed = page.evaluate(
-            """target => {
-                const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-                for (const select of document.querySelectorAll('select')) {
-                    const option = [...select.options].find(o => norm(o.textContent) === target);
-                    if (!option) continue;
-                    select.value = option.value;
-                    option.selected = true;
-                    select.dispatchEvent(new Event('input', {bubbles: true}));
-                    select.dispatchEvent(new Event('change', {bubbles: true}));
-                    return true;
-                }
-                return false;
-            }""",
-            target,
-        )
-        if changed:
-            page.wait_for_timeout(1200)
-            log(f"Radar tanlandi: {name} (select event)")
-            return
-    except Exception as exc:
-        log(f"Select event orqali tanlash urinishi: {exc}")
-
-    # Last fallback for a genuinely custom dropdown: click its visible control,
-    # then choose only a visible menu item (never a hidden <option> node).
-    try:
-        page.get_by_text("Radar", exact=True).last.click(timeout=5000)
-        page.wait_for_timeout(500)
-        items = page.get_by_text(name, exact=True)
-        clicked = False
-        for index in range(items.count() - 1, -1, -1):
-            item = items.nth(index)
-            if item.is_visible():
-                item.click(timeout=8000)
-                clicked = True
-                break
-        if not clicked:
-            raise RuntimeError(f"{name} uchun ko'rinadigan menyu bandi topilmadi")
-        page.wait_for_timeout(800)
-        log(f"Radar tanlandi: {name} (custom dropdown)")
-        return
-    except Exception as exc:
-        raise RuntimeError(
-            f"{name}: radarni tanlab bo'lmadi. Sayt dropdown tuzilmasi o'zgargan bo'lishi mumkin: {exc}"
-        ) from exc
+            errors.append(f"{label}: {str(exc).splitlines()[0]}")
+    raise RuntimeError(
+        f"{name}: radarni tanlab bo'lmadi (sayt tuzilmasi o'zgargan bo'lishi mumkin). "
+        f"debug_controls.json faylini tekshiring. {' | '.join(errors)}"
+    )
 
 
 def collect_network_log(page, path: Path) -> None:
@@ -137,38 +212,54 @@ def collect_network_log(page, path: Path) -> None:
 NETWORK_EVENTS: list[dict] = []
 
 
-def capture_all() -> list[Path]:
+def capture_all() -> tuple[list[Path], list[str]]:
     OUT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(TZ).strftime("%Y%m%d_%H%M")
     shots: list[Path] = []
+    failed: list[str] = []
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport=VIEWPORT, device_scale_factor=1, timezone_id="Asia/Tashkent")
-        page.on("request", lambda req: NETWORK_EVENTS.append({
-            "kind": "request", "url": req.url, "resource_type": req.resource_type
-        }) if any(k in req.url.lower() for k in ("radar", "wms", "wmts", "tile", "api", "map")) else None)
-        page.on("response", lambda res: NETWORK_EVENTS.append({
-            "kind": "response", "url": res.url, "status": res.status,
-            "content_type": res.headers.get("content-type", "")
-        }) if any(k in res.url.lower() for k in ("radar", "wms", "wmts", "tile", "api", "map")) else None)
+        try:
+            page = browser.new_page(viewport=VIEWPORT, device_scale_factor=1, timezone_id="Asia/Tashkent")
+            page.on("request", lambda req: NETWORK_EVENTS.append({
+                "kind": "request", "url": req.url, "resource_type": req.resource_type
+            }) if any(k in req.url.lower() for k in ("radar", "wms", "wmts", "tile", "api", "map")) else None)
+            page.on("response", lambda res: NETWORK_EVENTS.append({
+                "kind": "response", "url": res.url, "status": res.status,
+                "content_type": res.headers.get("content-type", "")
+            }) if any(k in res.url.lower() for k in ("radar", "wms", "wmts", "tile", "api", "map")) else None)
 
-        page.goto(SITE, wait_until="domcontentloaded", timeout=120000)
-        page.wait_for_timeout(WAIT_MS)
-        page.screenshot(path=str(OUT / "debug_initial.png"), full_page=True)
-
-        for radar in RADARS:
-            choose_radar(page, radar)
+            page.goto(SITE, wait_until="domcontentloaded", timeout=120000)
             page.wait_for_timeout(WAIT_MS)
-            out = OUT / f"{stamp}_{re.sub(r'[^a-z0-9]+','_',radar.lower()).strip('_')}.png"
-            page.screenshot(path=str(out), full_page=True)
-            shots.append(out)
-            log(f"Captured: {radar} -> {out.name}")
+            page.screenshot(path=str(OUT / "debug_initial.png"), full_page=True)
+            dump_controls(page, OUT / "debug_controls.json")
 
-        browser.close()
+            for radar in RADARS:
+                slug = re.sub(r"[^a-z0-9]+", "_", radar.lower()).strip("_")
+                try:
+                    choose_radar(page, radar)
+                    page.wait_for_timeout(WAIT_MS)
+                    out = OUT / f"{stamp}_{slug}.png"
+                    page.screenshot(path=str(out), full_page=True)
+                    shots.append(out)
+                    log(f"Captured: {radar} -> {out.name}")
+                except Exception as exc:
+                    # One bad radar must not kill the whole run.
+                    failed.append(radar)
+                    log(f"XATO ({radar}): {exc}")
+                    try:
+                        page.screenshot(path=str(OUT / f"debug_fail_{slug}.png"), full_page=True)
+                        dump_controls(page, OUT / f"debug_controls_{slug}.json")
+                    except Exception:
+                        pass
+        finally:
+            browser.close()
 
     collect_network_log(None, OUT / "network_requests.json")
-    return shots
+    if not shots:
+        raise RuntimeError("Birorta ham radar tasviri olinmadi. debug_*.png/json fayllarini tekshiring.")
+    return shots, failed
 
 
 def make_contact_sheet(shots: list[Path]) -> Path:
@@ -232,7 +323,7 @@ def telegram_send_animation(animation: Path, caption: str) -> None:
         )
 
 
-def build_status_message(now: datetime, geo: dict, shots: list[Path]) -> str:
+def build_status_message(now: datetime, geo: dict, shots: list[Path], failed: list[str] | None = None) -> str:
     stamp = now.strftime("%d.%m.%Y")
     clock = now.strftime("%H:%M")
     return (
@@ -242,6 +333,7 @@ def build_status_message(now: datetime, geo: dict, shots: list[Path]) -> str:
         "⏱ Yangilanish: har 20 daqiqada\n"
         "🛰 Radarlar: Bekobod, Urganch, Buxoro, Namangan\n"
         f"🖼 Olingan radar tasvirlari: {len(shots)} ta\n"
+        + (f"❗ Olinmadi: {', '.join(failed)}\n" if failed else "") +
         f"🗺 Tumanlar bazasi: {geo['features']} ta hududiy obyekt tekshirildi\n\n"
         "⚠️ Eslatma: hozirgi kod radar sahifalarining tasvirlarini oladi. "
         "Radar kadrlarining vaqt qatori va geografik koordinata/proyeksiyasi "
@@ -256,10 +348,10 @@ def main() -> int:
     geo = inspect_geojson()
     log(f"GeoJSON: {geo['features']} features, {geo['named']} nomlangan")
 
-    shots = capture_all()
+    shots, failed = capture_all()
     combined = make_contact_sheet(shots)
     now_dt = datetime.now(TZ)
-    message = build_status_message(now_dt, geo, shots)
+    message = build_status_message(now_dt, geo, shots, failed)
 
     # Text is always sent. The overview image is sent as a separate Telegram photo.
     telegram_send_message(message)
@@ -282,6 +374,7 @@ def main() -> int:
         "checked_at_tashkent": now_dt.isoformat(timespec="seconds"),
         "source": SITE,
         "radars_captured": len(shots),
+        "radars_failed": failed,
         "combined_image": combined.name,
         "geojson": geo,
         "telegram": {

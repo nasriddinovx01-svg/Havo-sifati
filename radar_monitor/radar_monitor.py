@@ -515,25 +515,20 @@ def is_main(z: dict) -> bool:
     return z["pixels"] >= 15 and z["max"] >= 20
 
 
-def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int, motion: str = "") -> str:
+def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
     local = slot.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
     text = (
         f"🛰 Radar ma'lumoti\n🕒 {local} (Toshkent vaqti)\n\n"
         "🌧 Radarda namga to'yingan bulutlar qayd etildi. "
         "Quyidagi hududlarda yog'ingarchilik kuzatilayotgan bo'lishi mumkin:\n"
     )
-    main_z = {i: z for i, z in rain.items() if is_main(z)}
-    minor = {i: z for i, z in rain.items() if i not in main_z}
-    text += region_lines(main_z or minor, districts)
-    if main_z and minor:
-        text += "\n\n▫️ Kichik va kuchsiz belgilar:\n" + region_lines(minor, districts)
+    text += region_lines(rain, districts)
     if strong:
         text += ("\n\n🌦 Ayrim joylarda yog'in biroz kuchliroq bo'lishi mumkin "
                  "(qisqa muddatli, mahalliy):\n" + region_lines(strong, districts))
-    text += motion
     if stale_min > 20:
         text += f"\n\n⚠️ Radar ma'lumoti {stale_min} daqiqa oldin yangilangan."
-    return text + "\n\nManba: radar.meteo.uz"
+    return text + "\n\nradar.meteo.uz"
 
 
 
@@ -916,21 +911,9 @@ def main() -> int:
     rain = strong_zones(last_tiles, districts, -100)
     latest = max(f[-1][0] for f in frames_by_radar.values() if f)
     stale_min = int((now - latest).total_seconds() // 60)
-    motion = ""
-    try:
-        prev_slot = min((s_ for s_ in used_slots[:-1] if (last_slot - s_).total_seconds() >= 25 * 60),
-                        key=lambda s_: abs((last_slot - s_).total_seconds() - 30 * 60), default=None)
-        if prev_slot is None and len(used_slots) > 1:
-            prev_slot = used_slots[0]
-        if prev_slot is not None:
-            prev_tiles = {rid: tiles[(rid, stamp)] for rid, stamp in selection[prev_slot].items()
-                          if stamp and (rid, stamp) in tiles}
-            dt_min = (last_slot - prev_slot).total_seconds() / 60.0
-            motion = motion_text(rain_grid(prev_tiles), rain_grid(last_tiles), dt_min,
-                                 district_grid(districts), districts)
-    except Exception as exc:  # noqa: BLE001
-        log(f"Harakat bahosi xatosi: {exc}")
-    message = zones_message(rain, zones, districts, last_slot, stale_min, motion)
+    rain = {i: z for i, z in rain.items() if is_main(z)}
+    zones = {i: z for i, z in zones.items() if i in rain}
+    message = zones_message(rain, zones, districts, last_slot, stale_min)
     log(message)
     state["checked"] = now.timestamp()
     if not rain or state.get("sent_slot") == last_slot.isoformat():

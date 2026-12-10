@@ -10,6 +10,9 @@ DRY = os.environ.get("DRY_RUN") == "true"  # sinov: video tayyorlanadi, yuborilm
 TK = timezone(timedelta(hours=5))
 MM, AREA, FRAMES = 1.0, 0.03, 16  # >=1 mm/3 soat, hududning 3% i, dastlabki 48 soat
 
+NOTE = ("Eslatma: ushbu prognozlar norasmiy bo'lib, xalqaro modellarning umumiy xulosasi asosida tuzilgan.\n"
+        "Aniq va rasmiy ma'lumotlarni olish uchun O'zgidrometga murojaat qilishingiz mumkin.")
+
 
 def get(name):
     with urllib.request.urlopen(f"{SITE}{name}?v={int(time.time())}", timeout=60) as r:
@@ -94,7 +97,8 @@ def send(path, title):
     try:
         with open(path, "rb") as f:
             r = requests.post(f"https://api.telegram.org/bot{TOKEN}/sendVideo", timeout=300,
-                              data={"chat_id": CHAT, "caption": f"{title}\n\n🔗 {SITE}",
+                              data={"chat_id": CHAT, "caption": f"{title}\n\n{NOTE}",
+                                    "reply_markup": json.dumps({"inline_keyboard": [[{"text": "🗺 Xaritani ochish", "url": SITE}]]}),
                                     "supports_streaming": "true", "width": 1080, "height": 1350},
                               files={"video": f}).json()
     except Exception as e:

@@ -526,7 +526,7 @@ def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetim
                  "(qisqa muddatli, mahalliy):\n" + region_lines(strong, districts))
     if stale_min > 20:
         text += f"\n\n⚠️ Radar ma'lumoti {stale_min} daqiqa oldin yangilangan."
-    return text + "\n\nOʻzgidromet | radar.meteo.uz"
+    return text + "\n\nOʻzgidromet | radar.meteo.uz\n@kuzatuv_meteo"
 
 
 
@@ -613,6 +613,9 @@ def region_label(region: str) -> str:
         return f"{name} Res."
     if low.endswith(("viloyati", "respublikasi", "shahri")):
         return region
+    m = re.match(r"^(.*?)\s+(v|vil|viloyat)\.?$", region, flags=re.I)
+    if m:
+        return m.group(1) + " viloyati"
     return region + " viloyati"
 
 

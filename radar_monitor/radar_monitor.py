@@ -503,9 +503,7 @@ def region_lines(zones: dict, districts: list[dict]) -> str:
     lines = []
     for region in sorted(groups, key=lambda r: -sum(n for n, _ in groups[r])):
         names = ", ".join(n for _, n in sorted(groups[region], reverse=True) if n)
-        label = region or "Tumanlar"
-        if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
-            label += " viloyati"
+        label = region_label(region)
         lines.append(f"📍 {label}: {names}")
     return "\n".join(lines)
 
@@ -603,10 +601,19 @@ def best_shift(a: np.ndarray, b: np.ndarray, maxs: int = 10):
 
 
 def region_label(region: str) -> str:
-    label = region or "Tumanlar"
-    if region and not region.lower().endswith(("viloyati", "respublikasi", "shahri")):
-        label += " viloyati"
-    return label
+    """Hudud nomiga turini qo'shadi: viloyat / shahri; Qoraqalpog'iston doim "Res." deb yoziladi."""
+    if not region:
+        return "Tumanlar"
+    low = region.lower()
+    for ch in ("ʻ", "ʼ", "'", "’", "`", "‘"):
+        low = low.replace(ch, "")
+    # Qoraqalpog'iston viloyat emas: "Qoraqalpog'iston Res." (lotin, kirill va ruscha yozuvlar)
+    if low.startswith(("qoraqalpog", "karakalpak", "каракалпак", "қорақалпоғ", "қорақалпок", "қорақалпоқ")):
+        name = re.sub(r"\s*(avtonom|respublikasi|respublika|res\.?|автоном\w*|республика\w*)\b\.?", "", region, flags=re.I).strip()
+        return f"{name} Res."
+    if low.endswith(("viloyati", "respublikasi", "shahri")):
+        return region
+    return region + " viloyati"
 
 
 def motion_text(prev: np.ndarray, last: np.ndarray, dt_min: float, dgrid: np.ndarray, districts: list[dict]) -> str:
@@ -776,7 +783,7 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
         target = (left, upper, left + cw, upper + ch)
 
         names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
-        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region}"
+        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region_label(region)}"
 
         def label(img: Image.Image, when: str) -> Image.Image:
             td = ImageDraw.Draw(img)

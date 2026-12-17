@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """radar.meteo.uz: oxirgi 60 daqiqalik radar animatsiyasi + kuchli yog'in zonalari.
 
+Nomlar va chegaralar faqat districts.json va regions.json dan olinadi. Musiqa: radar.mp3.
+
 Brauzer ishlatilmaydi: sayt o'zi ishlatadigan ochiq API dan to'g'ridan-to'g'ri
 foydalaniladi:
   GET /api/radars/{radar}/frames?product=DBZH_l_cappi&date=YYYY-MM-DD
@@ -45,6 +47,7 @@ STEP_MIN = 5
 STRONG_DBZ = float(os.getenv("STRONG_DBZ", "40"))  # "kuchli yog'in" chegarasi
 MIN_PIXELS = int(os.getenv("MIN_PIXELS", "3"))     # shovqinni kesish
 VIDEO_WIDTH = int(os.getenv("VIDEO_WIDTH", "1280"))
+MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.25"))  # radar.mp3 ovoz balandligi
 BBOX = (55.5, 36.5, 74.0, 46.0)  # lon_min, lat_min, lon_max, lat_max (O'zbekiston + atrof)
 
 HEADERS = {"User-Agent": "radar-monitor/2.0 (GitHub Actions; O'zbekiston ob-havo kanali)"}
@@ -60,12 +63,6 @@ LEGEND = [
 ]
 LEG_DBZ = np.array([d for d, _ in LEGEND], dtype=np.float32)
 LEG_RGB = np.array([c for _, c in LEGEND], dtype=np.float32)
-
-REGION_KEYS = (
-    "viloyat", "viloyat_nomi", "region", "region_name", "oblast", "province", "state",
-    "adm1_name", "adm1", "admin1", "shapegroup", "parent", "parent_name", "area",
-)
-
 
 def log(msg: str) -> None:
     print(msg, flush=True)
@@ -104,25 +101,86 @@ def points_in_ring(lon: np.ndarray, lat: np.ndarray, ring: list) -> np.ndarray:
     return inside
 
 
-def load_districts() -> list[dict]:
-    path = ROOT / "districts.json"
+REGION_FULL: dict[str, str] = {}  # regions.json: name -> full
+
+
+def _polys_of(geom: dict) -> list:
+    gtype, coords = geom.get("type"), geom.get("coordinates")
+    if gtype == "Polygon":
+        return [coords]
+    if gtype == "MultiPolygon":
+        return coords
+    return []
+
+
+def _read_features(name: str) -> list:
+    path = ROOT / name
     if not path.exists():
-        raise RuntimeError("radar_monitor/districts.json topilmadi")
+        raise RuntimeError(f"{name} topilmadi ({path})")
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("type") != "FeatureCollection" or not isinstance(data.get("features"), list):
-        raise RuntimeError("districts.json GeoJSON FeatureCollection formatida emas")
+        raise RuntimeError(f"{name} GeoJSON FeatureCollection formatida emas")
+    return data["features"]
 
-    feats = []
-    for f in data["features"]:
+
+def load_regions() -> list[dict]:
+    """regions.json: viloyat nomlari ('full' maydoni) va chegaralari. Nomlarga hech narsa qo'shilmaydi."""
+    regs = []
+    REGION_FULL.clear()
+    for f in _read_features("regions.json"):
         props = f.get("properties") or {}
-        geom = f.get("geometry") or {}
-        gtype, coords = geom.get("type"), geom.get("coordinates")
-        if gtype == "Polygon":
-            polys = [coords]
-        elif gtype == "MultiPolygon":
-            polys = coords
-        else:
+        name = str(props.get("name") or "").strip()
+        full = str(props.get("full") or "").strip()
+        polys = _polys_of(f.get("geometry") or {})
+        if not name or not full or not polys:
+            raise RuntimeError(f"regions.json: noto'g'ri obyekt: {props}")
+        REGION_FULL[name] = full
+        regs.append({"name": name, "full": full, "polys": polys})
+    log(f"regions.json: {len(regs)} viloyat")
+    return regs
+
+
+def _label_point(polys: list, props: dict) -> tuple[float, float]:
+    """Tuman nomi yoziladigan nuqta: eng katta konturning og'irlik markazi (ichida bo'lsa)."""
+    best = None
+    for poly in polys:
+        ring = poly[0]
+        a = cx = cy = 0.0
+        n = len(ring)
+        for i in range(n):
+            x1, y1 = ring[i][0], ring[i][1]
+            x2, y2 = ring[(i + 1) % n][0], ring[(i + 1) % n][1]
+            cr = x1 * y2 - x2 * y1
+            a += cr
+            cx += (x1 + x2) * cr
+            cy += (y1 + y2) * cr
+        a /= 2.0
+        if abs(a) < 1e-12:
             continue
+        if best is None or abs(a) > best[0]:
+            best = (abs(a), cx / (6 * a), cy / (6 * a), ring)
+    if best:
+        _, x, y, ring = best
+        if points_in_ring(np.array([x]), np.array([y]), ring)[0]:
+            return x, y
+    if isinstance(props.get("lon"), (int, float)) and isinstance(props.get("lat"), (int, float)):
+        return float(props["lon"]), float(props["lat"])
+    ring = polys[0][0]
+    return ring[0][0], ring[0][1]
+
+
+def load_districts() -> list[dict]:
+    """districts.json: tuman nomi ('name') va viloyati ('region') aynan fayldagidek olinadi."""
+    feats = []
+    for f in _read_features("districts.json"):
+        props = f.get("properties") or {}
+        polys = _polys_of(f.get("geometry") or {})
+        if not polys:
+            continue
+        name = str(props.get("name") or "").strip()
+        region = str(props.get("region") or "").strip()
+        if not name or not region:
+            raise RuntimeError(f"districts.json: name/region yo'q: {props}")
         xs = [p[0] for poly in polys for p in poly[0]]
         ys = [p[1] for poly in polys for p in poly[0]]
         if not xs:
@@ -130,28 +188,25 @@ def load_districts() -> list[dict]:
         if max(map(abs, xs)) > 180 or max(map(abs, ys)) > 90:
             raise RuntimeError("districts.json koordinatalari lon/lat (EPSG:4326) emas")
         feats.append({
-            "name": str(props.get("name") or "").strip(),
+            "name": name,
+            "region": region,
             "props": props,
             "polys": polys,
             "bounds": (min(xs), min(ys), max(xs), max(ys)),
+            "center": _label_point(polys, props),
         })
 
-    # viloyat nomi qaysi maydonda ekanini aniqlash
-    key = None
-    lower = {}
+    unknown = sorted({f["region"] for f in feats} - set(REGION_FULL))
+    if unknown:
+        raise RuntimeError(f"districts.json dagi viloyatlar regions.json da topilmadi: {unknown}")
+    count: dict[str, int] = {}
     for f in feats:
-        for k in f["props"]:
-            lower.setdefault(k.lower(), k)
-    for cand in REGION_KEYS:
-        real = lower.get(cand)
-        if real and any(isinstance(f["props"].get(real), str) and f["props"].get(real).strip() for f in feats):
-            key = real
-            break
+        count[f["region"]] = count.get(f["region"], 0) + 1
     for f in feats:
-        f["region"] = str(f["props"].get(key) or "").strip() if key else ""
-    log(f"GeoJSON: {len(feats)} tuman, viloyat maydoni: {key or 'topilmadi'}")
-    if feats:
-        log(f"GeoJSON maydonlari: {sorted(feats[0]['props'].keys())}")
+        # viloyatda bitta birlik bo'lsa (Toshkent shahri) u tuman emas: viloyat nomi yoziladi
+        f["single"] = count[f["region"]] == 1
+        f["title"] = REGION_FULL[f["region"]] if f["single"] else f["name"]
+    log(f"districts.json: {len(feats)} tuman")
     return feats
 
 
@@ -499,12 +554,16 @@ def strong_zones(tiles_by_radar: dict, districts: list[dict], threshold: float =
 def region_lines(zones: dict, districts: list[dict]) -> str:
     groups: dict[str, list] = {}
     for i, z in zones.items():
-        groups.setdefault(districts[i]["region"], []).append((z["score"], districts[i]["name"]))
+        groups.setdefault(districts[i]["region"], []).append((z["score"], districts[i]))
     lines = []
-    for region in sorted(groups, key=lambda r: -sum(n for n, _ in groups[r])):
-        names = ", ".join(n for _, n in sorted(groups[region], reverse=True) if n)
+    for region in sorted(groups, key=lambda r: -sum(s for s, _ in groups[r])):
+        items = sorted(groups[region], key=lambda t: -t[0])
         label = region_label(region)
-        lines.append(f"📍 {label}: {names}")
+        if all(f["single"] for _, f in items):
+            lines.append(f"📍 {label}")
+        else:
+            names = ", ".join(f["title"] for _, f in items)
+            lines.append(f"📍 {label}: {names}")
     return "\n".join(lines)
 
 
@@ -601,22 +660,8 @@ def best_shift(a: np.ndarray, b: np.ndarray, maxs: int = 10):
 
 
 def region_label(region: str) -> str:
-    """Hudud nomiga turini qo'shadi: viloyat / shahri; Qoraqalpog'iston doim "Res." deb yoziladi."""
-    if not region:
-        return "Tumanlar"
-    low = region.lower()
-    for ch in ("ʻ", "ʼ", "'", "’", "`", "‘"):
-        low = low.replace(ch, "")
-    # Qoraqalpog'iston viloyat emas: "Qoraqalpog'iston Res." (lotin, kirill va ruscha yozuvlar)
-    if low.startswith(("qoraqalpog", "karakalpak", "каракалпак", "қорақалпоғ", "қорақалпок", "қорақалпоқ")):
-        name = re.sub(r"\s*(avtonom|respublikasi|respublika|res\.?|автоном\w*|республика\w*)\b\.?", "", region, flags=re.I).strip()
-        return f"{name} Res."
-    if low.endswith(("viloyati", "respublikasi", "shahri")):
-        return region
-    m = re.match(r"^(.*?)\s+(v|vil|viloyat)\.?$", region, flags=re.I)
-    if m:
-        return m.group(1) + " viloyati"
-    return region + " viloyati"
+    """Viloyat nomi aynan regions.json dagi 'full' maydonidan olinadi. Hech narsa qo'shilmaydi."""
+    return REGION_FULL.get(region, region)
 
 
 def motion_text(prev: np.ndarray, last: np.ndarray, dt_min: float, dgrid: np.ndarray, districts: list[dict]) -> str:
@@ -669,45 +714,122 @@ def motion_text(prev: np.ndarray, last: np.ndarray, dt_min: float, dgrid: np.nda
 
 
 # ------------------------------------------------------------- yaqinlashtirish
-def sharp_base(box: tuple) -> Image.Image:
-    """Tanlangan joyning yuqori zoomli OSM xaritasi (bir marta olinadi)."""
-    ox, oy, w, h = canvas_geometry()
-    left, upper, right, lower = box
-    dz = max(0, min(3, math.ceil(math.log2(w / (right - left)))))
-    k, z = 2 ** dz, BASE_Z + dz
-    x0, y0 = int((ox + left) * k), int((oy + upper) * k)
-    cw, ch = int((right - left) * k), int((lower - upper) * k)
-    base = Image.new("RGB", (cw, ch), (226, 229, 232))
-    for tx in range(x0 // 256, (x0 + cw) // 256 + 1):
-        for ty in range(y0 // 256, (y0 + ch) // 256 + 1):
-            try:
-                r = http_get(f"https://tile.openstreetmap.org/{z}/{tx}/{ty}.png", retries=1)
-                if r is not None:
-                    base.paste(Image.open(BytesIO(r.content)).convert("RGB"), (tx * 256 - x0, ty * 256 - y0))
-            except Exception as exc:  # noqa: BLE001
-                log(f"Xarita bo'lagi olinmadi: {exc}")
-    return base.resize((w, h), Image.LANCZOS).convert("RGBA")
+# Yaqinlashtirilgan ko'rinishda tashqi xarita ishlatilmaydi: hammasi districts.json va
+# regions.json dan chiziladi, shuning uchun nomlar va chegaralar faqat shu fayllarga mos.
+REGION_COLORS = [(222, 235, 214), (236, 226, 205), (214, 230, 236), (238, 218, 222),
+                 (225, 222, 240), (240, 236, 204), (213, 236, 226)]
+MAP_BG = (228, 233, 238)
 
 
-def sharp_compose(basemap: Image.Image, box: tuple, layers: list, ids: list, strong: dict, districts: list[dict]) -> Image.Image:
-    """Tayyor xarita ustiga bitta vaqtdagi radar qatlamlari va chegaralarni chizadi."""
-    ox, oy, w, h = canvas_geometry()
-    left, upper, right, lower = box
-    img = basemap.copy()
-    for layer in layers:
-        img = Image.alpha_composite(img, layer.resize((w, h), Image.NEAREST, box=box))
-    d = ImageDraw.Draw(img)
-    sx = w / (right - left)
-    for i in ids:
-        color = (150, 0, 150, 255) if i in strong else (40, 90, 200, 255)
-        for poly in districts[i]["polys"]:
-            pts = [lonlat_to_px(p[0], p[1], BASE_Z) for p in poly[0]]
-            d.line([((x - ox - left) * sx, (y - oy - upper) * sx) for x, y in pts], fill=color, width=3)
-    return img.convert("RGB")
+class VMap:
+    def __init__(self, districts: list[dict], regions: list[dict]):
+        ox, oy, _, _ = canvas_geometry()
 
+        def pr(ring):
+            out = []
+            for p in ring:
+                x, y = lonlat_to_px(p[0], p[1], BASE_Z)
+                out.append((x - ox, y - oy))
+            return out
 
-def sharp_view(box: tuple, layers: list, ids: list, strong: dict, districts: list[dict]) -> Image.Image:
-    return sharp_compose(sharp_base(box), box, layers, ids, strong, districts)
+        def pbox(rings):
+            pts = [p for poly in rings for p in poly[0]]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+
+        names = list(REGION_FULL)
+        self.d = []
+        for i, f in enumerate(districts):
+            rings = [[pr(r) for r in poly] for poly in f["polys"]]
+            bx = pbox(rings)
+            cx, cy = pr([f["center"]])[0]
+            ridx = names.index(f["region"]) if f["region"] in names else 0
+            j = (i % 3 - 1) * 7
+            fill = tuple(max(0, min(255, c + j)) for c in REGION_COLORS[ridx % len(REGION_COLORS)]) + (255,)
+            self.d.append({"idx": i, "title": f["title"], "rings": rings, "pbox": bx, "c": (cx, cy),
+                           "area": (bx[2] - bx[0]) * (bx[3] - bx[1]), "fill": fill,
+                           "holes": any(len(p) > 1 for p in rings)})
+        self.fill_order = sorted(self.d, key=lambda x: not x["holes"])
+        self.r = []
+        for reg in regions:
+            rings = [[pr(r) for r in poly] for poly in reg["polys"]]
+            self.r.append({"rings": rings, "pbox": pbox(rings)})
+
+    @staticmethod
+    def _vis(pbox, box) -> bool:
+        return not (pbox[2] < box[0] or pbox[0] > box[2] or pbox[3] < box[1] or pbox[1] > box[3])
+
+    def render_bg(self, box: tuple, w: int, h: int) -> Image.Image:
+        left, upper, right, lower = box
+        s = w / (right - left)
+        img = Image.new("RGBA", (w, h), MAP_BG + (255,))
+        d = ImageDraw.Draw(img)
+
+        def tp(ring):
+            return [((x - left) * s, (y - upper) * s) for x, y in ring]
+
+        for dist in self.fill_order:
+            if not self._vis(dist["pbox"], box):
+                continue
+            for poly in dist["rings"]:
+                d.polygon(tp(poly[0]), fill=dist["fill"])
+                for hole in poly[1:]:
+                    d.polygon(tp(hole), fill=MAP_BG + (255,))
+        return img
+
+    def render_fg(self, box: tuple, w: int, h: int, hi: set, strong: dict, ss: int = 1) -> Image.Image:
+        """Chegaralar (tuman: ingichka, viloyat: qalin), yog'inli tumanlar va barcha tuman nomlari."""
+        left, upper, right, lower = box
+        s = w / (right - left)
+        k = s * ss
+        img = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+
+        def tp(ring):
+            pts = [((x - left) * k, (y - upper) * k) for x, y in ring]
+            return pts + pts[:1]
+
+        vis = [x for x in self.d if self._vis(x["pbox"], box)]
+        for dist in vis:
+            for poly in dist["rings"]:
+                for ring in poly:
+                    if len(ring) > 1:
+                        d.line(tp(ring), fill=(110, 115, 125, 255), width=max(1, round(1.3 * ss)))
+        for reg in self.r:
+            if not self._vis(reg["pbox"], box):
+                continue
+            for poly in reg["rings"]:
+                for ring in poly:
+                    if len(ring) > 1:
+                        d.line(tp(ring), fill=(45, 50, 65, 255), width=max(2, round(3.5 * ss)))
+        for dist in vis:
+            if dist["idx"] in hi:
+                color = (150, 0, 150, 255) if dist["idx"] in strong else (40, 90, 200, 255)
+                for poly in dist["rings"]:
+                    d.line(tp(poly[0]), fill=color, width=max(2, round(4 * ss)))
+
+        if s >= 1.0:  # juda uzoqda nomlar chizilmaydi
+            fs = int(min(19, max(11, 9 + 2.5 * s))) * ss
+            fnt = font(fs, True)
+            placed: list = []
+            for dist in sorted(vis, key=lambda x: (x["idx"] not in hi, -x["area"])):
+                cx, cy = (dist["c"][0] - left) * k, (dist["c"][1] - upper) * k
+                if not (0 <= cx < w * ss and 0 <= cy < h * ss):
+                    continue
+                text = dist["title"]
+                tw = d.textlength(text, font=fnt)
+                dw = (dist["pbox"][2] - dist["pbox"][0]) * k
+                if dist["idx"] not in hi and tw > dw * 1.8:
+                    continue
+                rect = (cx - tw / 2 - 3 * ss, cy - fs / 2 - 2 * ss, cx + tw / 2 + 3 * ss, cy + fs / 2 + 2 * ss)
+                if any(not (rect[2] < p[0] or rect[0] > p[2] or rect[3] < p[1] or rect[1] > p[3]) for p in placed):
+                    continue
+                placed.append(rect)
+                d.text((cx - tw / 2, cy - fs * 0.62), text, font=fnt, fill=(25, 30, 40, 255),
+                       stroke_width=max(2, 2 * ss), stroke_fill=(255, 255, 255, 255))
+        if ss > 1:
+            img = img.resize((w, h), Image.LANCZOS)
+        return img
 
 
 FPS = 10          # video kadr tezligi (silliq yaqinlashish uchun)
@@ -735,17 +857,20 @@ def _lerp_box(target: tuple, t: float, w: int, h: int) -> tuple:
     return (left, upper, left + cw, upper + ch)
 
 
-def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict, districts: list[dict], times: list | None = None) -> list:
+def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict, districts: list[dict],
+                times: list | None = None, regions: list | None = None) -> list:
     """Yog'in belgisi bor (ko'pi bilan 4 ta) viloyatga silliq yaqinlashadi, o'sha yerda
     60 daqiqalik radar animatsiyasini ijro etadi, oxirgi kadrda to'xtaydi va uzoqlashadi.
+    Yaqinlashtirilgan xarita districts.json / regions.json dan chiziladi: ko'rinib turgan
+    BARCHA tumanlarning chegarasi va nomi (JSON dagidek) chiqadi.
 
-    slot_layers: har bir vaqt uchun radar qatlamlari ro'yxati (eskisidan yangisiga).
     Qaytaradi: [(kadr, necha_marta_takrorlanadi), ...]
     """
     if not zones or not slot_layers:
         return []
     ox, oy, w, h = canvas_geometry()
     times = times or [""] * len(slot_layers)
+    vm = VMap(districts, regions or [])
 
     def composite(layers: list) -> Image.Image:
         img = base.convert("RGBA")
@@ -753,83 +878,94 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
             img = Image.alpha_composite(img, layer)
         return img
 
-    full_first, full_last = composite(slot_layers[0]), composite(slot_layers[-1])
+    full_first = composite(slot_layers[0]).convert("RGB")
+    full_last = composite(slot_layers[-1]).convert("RGB")
 
     def px(lon, lat):
         x, y = lonlat_to_px(lon, lat, BASE_Z)
         return x - ox, y - oy
 
+    def compose(box, layers, hi, bg=None, fg=None, ss=1) -> Image.Image:
+        img = bg if bg is not None else vm.render_bg(box, w, h)
+        for layer in layers:
+            img = Image.alpha_composite(img, layer.resize((w, h), Image.NEAREST, box=box))
+        f = fg if fg is not None else vm.render_fg(box, w, h, hi, strong, ss)
+        return Image.alpha_composite(img, f).convert("RGB")
+
     zones = {i: z for i, z in zones.items() if is_main(z)} or zones
     groups: dict[str, list[int]] = {}
     for i in zones:
-        groups.setdefault(districts[i]["region"] or districts[i]["name"], []).append(i)
+        groups.setdefault(districts[i]["region"], []).append(i)
     top = sorted(groups.items(), key=lambda g: (sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])), reverse=True)[:4]
 
     out: list = []
     for region, ids in top:
-        def outlined(full: Image.Image) -> Image.Image:
-            m = full.copy()
-            d = ImageDraw.Draw(m)
-            for i in ids:
-                for poly in districts[i]["polys"]:
-                    color = (150, 0, 150, 255) if i in strong else (40, 90, 200, 255)
-                    d.line([px(p[0], p[1]) for p in poly[0]], fill=color, width=2)
-            return m
-
-        marked_first, marked_last = outlined(full_first), outlined(full_last)
+        hi = set(ids)
         x0, y0 = px(min(zones[i]["box"][0] for i in ids), max(zones[i]["box"][3] for i in ids))
         x1, y1 = px(max(zones[i]["box"][2] for i in ids), min(zones[i]["box"][1] for i in ids))
-        cw = min(w, max((x1 - x0) * 1.3, (y1 - y0) * 1.3 * w / h, 320))
+        cw = min(w, max((x1 - x0) * 1.45, (y1 - y0) * 1.45 * w / h, 360))
         ch = cw * h / w
         left = min(max((x0 + x1) / 2 - cw / 2, 0), w - cw)
         upper = min(max((y0 + y1) / 2 - ch / 2, 0), h - ch)
         target = (left, upper, left + cw, upper + ch)
 
-        names = ", ".join(districts[i]["name"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
+        if all(districts[i]["single"] for i in ids):
+            names = ""
+        else:
+            names = ", ".join(districts[i]["title"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
         title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region_label(region)}"
 
         def label(img: Image.Image, when: str) -> Image.Image:
             td = ImageDraw.Draw(img)
             td.rectangle((0, 0, w, 66), fill=(255, 255, 255))
             td.text((14, 8), title, font=font(24, True), fill=(180, 0, 0))
-            td.text((14, 40), names, font=font(17), fill=(20, 24, 30))
+            if names:
+                td.text((14, 40), names, font=font(17), fill=(20, 24, 30))
             if when:
                 f = font(24, True)
                 tw = td.textlength(when, font=f)
                 td.text((w - tw - 14, 8), when, font=f, fill=(20, 24, 30))
             return img
 
-        # 1) yaqinlashish (animatsiyaning birinchi vaqtidagi kadr ustida)
-        steps = []
-        for n in range(1, ZOOM_STEPS + 1):
-            box = _lerp_box(target, _ease(n / ZOOM_STEPS), w, h)
-            steps.append(marked_first.resize((w, h), Image.BICUBIC, box=box).convert("RGB"))
+        # 1) yaqinlashish (animatsiyaning birinchi vaqtidagi radar ustida)
+        steps = [compose(_lerp_box(target, _ease(n / ZOOM_STEPS), w, h), slot_layers[0], hi)
+                 for n in range(1, ZOOM_STEPS + 1)]
+        out.append((Image.blend(full_first, steps[0], 0.5), 1))
         out += [(im, 1) for im in steps]
 
-        # 2) yaqinlashtirilgan (yuqori aniqlikdagi) ko'rinishda butun animatsiya ijro etiladi
-        try:
-            basemap = sharp_base(target)
-        except Exception as exc:  # noqa: BLE001
-            log(f"sharp_base xatosi ({region}): {exc}")
-            basemap = base.convert("RGBA").resize((w, h), Image.BICUBIC, box=target)
-        zoomed = []
-        for layers, when in zip(slot_layers, times):
-            zoomed.append(label(sharp_compose(basemap, target, layers, ids, strong, districts), when))
+        # 2) yaqinlashtirilgan ko'rinishda butun animatsiya ijro etiladi
+        bg = vm.render_bg(target, w, h)
+        fg = vm.render_fg(target, w, h, hi, strong, ss=2)
+        zoomed = [label(compose(target, layers, hi, bg, fg), when) for layers, when in zip(slot_layers, times)]
         for a_ in (0.33, 0.66):
             out.append((Image.blend(steps[-1], zoomed[0], a_), 1))
         for im in zoomed[:-1]:
             out.append((im, MAIN_HOLD))
         out.append((zoomed[-1], max(MAIN_HOLD, int(ZOOM_HOLD_S * FPS))))
 
-        # 3) uzoqlashish (oxirgi vaqtdagi kadr ustida)
-        for n in range(1, ZOOM_STEPS + 1):
-            box = _lerp_box(target, _ease(1 - n / ZOOM_STEPS), w, h)
-            out.append((marked_last.resize((w, h), Image.BICUBIC, box=box).convert("RGB"), 1))
-        out.append((full_last.convert("RGB"), 3))
+        # 3) uzoqlashish (oxirgi vaqtdagi radar ustida)
+        back = [compose(_lerp_box(target, _ease(1 - n / ZOOM_STEPS), w, h), slot_layers[-1], hi)
+                for n in range(1, ZOOM_STEPS + 1)]
+        out += [(im, 1) for im in back]
+        out.append((Image.blend(back[-1], full_last, 0.5), 1))
+        out.append((full_last, 3))
     return out
 
 
 # ------------------------------------------------------------------------ video
+def find_music() -> Path | None:
+    """radar.mp3 ni qidiradi: MUSIC_FILE, skript yonida, music/ papkasida."""
+    cands = []
+    env = os.getenv("MUSIC_FILE", "").strip()
+    if env:
+        cands.append(Path(env))
+    cands += [ROOT / "radar.mp3", ROOT / "music" / "radar.mp3", ROOT.parent / "radar.mp3", Path.cwd() / "radar.mp3"]
+    for p in cands:
+        if p.is_file():
+            return p
+    return None
+
+
 def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = None) -> Path:
     tmp = OUT / "frames"
     if tmp.exists():
@@ -849,16 +985,33 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
         for _ in range(count - 1):
             shutil.copyfile(first, tmp / f"f_{n:04d}.png")
             n += 1
-    # Ovoz treki bo'lmasa Telegram MP4 ni GIF qilib ko'rsatadi
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-framerate", str(FPS), "-i", str(tmp / "f_%04d.png"),
-         "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "25",
-         "-c:a", "aac", "-b:a", "32k", "-shortest",
-         "-movflags", "+faststart", str(out_mp4)],
-        check=True, timeout=240,
-    )
+
+    dur = n / FPS
+    music = find_music()
+
+    def run(with_music: bool) -> None:
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(tmp / "f_%04d.png")]
+        if with_music:
+            cmd += ["-stream_loop", "-1", "-i", str(music),
+                    "-af", f"volume={MUSIC_VOLUME},afade=t=in:st=0:d=1.5,afade=t=out:st={max(0.0, dur - 2.5):.2f}:d=2.5"]
+        else:  # ovoz treki bo'lmasa Telegram MP4 ni GIF qilib ko'rsatadi
+            cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100"]
+        cmd += ["-map", "0:v", "-map", "1:a", "-t", f"{dur:.2f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "25",
+                "-c:a", "aac", "-b:a", "128k" if with_music else "32k", "-ar", "44100",
+                "-movflags", "+faststart", str(out_mp4)]
+        subprocess.run(cmd, check=True, timeout=240)
+
+    if music:
+        try:
+            run(True)
+            log(f"Musiqa qo'shildi: {music.name}")
+            return out_mp4
+        except Exception as exc:  # noqa: BLE001
+            log(f"Musiqa qo'shilmadi ({exc}), ovozsiz video yasaladi")
+    else:
+        log("radar.mp3 topilmadi, video ovozsiz")
+    run(False)
     return out_mp4
 
 
@@ -941,6 +1094,7 @@ def main() -> int:
     if os.getenv("GITHUB_EVENT_NAME") == "schedule" and now.timestamp() - state.get("checked", 0) < (CHECK_MIN - 1) * 60:
         log("25 daqiqa hali o'tmadi.")
         return 0
+    regions = load_regions()
     districts = load_districts()
 
     frames_by_radar = {rid: get_frames(rid, now) for rid in RADARS}
@@ -1024,7 +1178,7 @@ def main() -> int:
     video_error = None
     try:
         times = [sl.astimezone(TZ).strftime("%H:%M") for sl in used_slots]
-        video = make_video(frames_img, mp4, zoom_frames(base, slot_layers, rain, zones, districts, times))
+        video = make_video(frames_img, mp4, zoom_frames(base, slot_layers, rain, zones, districts, times, regions))
         first = used_slots[0].astimezone(TZ).strftime("%H:%M")
         lastt = last_slot.astimezone(TZ).strftime("%H:%M")
         caption, rest = split_caption(f"📡 Animatsiya: {first}–{lastt}\n{message}")
@@ -1052,7 +1206,7 @@ def main() -> int:
         "window": [used_slots[0].isoformat(), last_slot.isoformat()],
         "strong_dbz": STRONG_DBZ,
         "strong_districts": [
-            {"region": districts[i]["region"], "name": districts[i]["name"], **z} for i, z in zones.items()
+            {"region": region_label(districts[i]["region"]), "name": districts[i]["title"], **z} for i, z in zones.items()
         ],
         "video_error": str(video_error) if video_error else None,
     }

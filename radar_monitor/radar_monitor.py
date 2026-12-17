@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import os
 import re
 import shutil
@@ -26,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 SITE = "https://radar.meteo.uz"
 PRODUCT = "DBZH_l_cappi"
@@ -952,6 +953,150 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
     return out
 
 
+# ------------------------------------------------------------------- kirish qismi
+INTRO = os.getenv("INTRO", "1") != "0"
+INTRO_FRAMES = int(os.getenv("INTRO_FRAMES", "26"))  # FPS=10 da ~2.6 soniya
+_IW, _IH = 1685, 1155
+
+
+def find_logo() -> Path | None:
+    env = os.getenv("LOGO_FILE", "").strip()
+    cands = ([Path(env)] if env else []) + [ROOT / "logo.png", ROOT / "assets" / "logo.png", ROOT.parent / "logo.png"]
+    return next((p for p in cands if p.is_file()), None)
+
+
+def _radar_icon(d: int, lead: float) -> Image.Image:
+    """Doppler radar belgisi: halqalar, yog'in aksi va aylanuvchi nur (lead - nur burchagi)."""
+    S = 2
+    n = d * S
+    c = n / 2
+    R = n / 2 - 6 * S
+    ring = (120, 200, 235)
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    mask = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(mask).ellipse((c - R, c - R, c + R, c + R), fill=255)
+    ImageDraw.Draw(im).ellipse((c - R, c - R, c + R, c + R), fill=(10, 40, 70, 235))
+    rnd = random.Random(7)
+    blobs = [(-0.45, -0.30, 0.20, (2, 253, 2)), (-0.35, -0.22, 0.11, (253, 248, 2)), (-0.30, -0.18, 0.05, (253, 0, 0)),
+             (0.40, 0.20, 0.22, (1, 159, 244)), (0.34, 0.14, 0.12, (2, 253, 2)), (0.30, 0.10, 0.06, (253, 149, 0)),
+             (0.10, -0.55, 0.14, (4, 233, 231)), (0.08, -0.52, 0.07, (1, 197, 1)),
+             (-0.20, 0.50, 0.13, (2, 253, 2)), (-0.22, 0.52, 0.06, (253, 248, 2))]
+    echo = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    e = ImageDraw.Draw(echo)
+    for bx, by, br, col in blobs:
+        for _ in range(14):
+            ox, oy = rnd.uniform(-br, br) * 0.7, rnd.uniform(-br, br) * 0.7
+            r = br * rnd.uniform(0.35, 0.75) * R
+            x, y = c + (bx + ox) * R, c + (by + oy) * R
+            e.ellipse((x - r, y - r, x + r, y + r), fill=col + (215,))
+    echo = echo.filter(ImageFilter.GaussianBlur(3 * S))
+    echo.putalpha(Image.composite(echo.split()[3], Image.new("L", (n, n), 0), mask))
+    im = Image.alpha_composite(im, echo)
+    g = ImageDraw.Draw(im)
+    for f in (0.25, 0.5, 0.75, 1.0):
+        r = R * f
+        g.ellipse((c - r, c - r, c + r, c + r), outline=ring + (170 if f < 1 else 255,), width=(2 if f < 1 else 5) * S)
+    g.line((c - R, c, c + R, c), fill=ring + (110,), width=2 * S)
+    g.line((c, c - R, c, c + R), fill=ring + (110,), width=2 * S)
+    sweep = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    sg = ImageDraw.Draw(sweep)
+    for i in range(70):
+        a0 = lead - i
+        sg.pieslice((c - R, c - R, c + R, c + R), a0 - 1.2, a0, fill=(120, 255, 200, int(150 * (1 - i / 70) ** 1.6)))
+    sweep.putalpha(Image.composite(sweep.split()[3], Image.new("L", (n, n), 0), mask))
+    im = Image.alpha_composite(im, sweep)
+    g = ImageDraw.Draw(im)
+    ex, ey = c + R * math.cos(math.radians(lead)), c + R * math.sin(math.radians(lead))
+    g.line((c, c, ex, ey), fill=(190, 255, 225, 255), width=4 * S)
+    g.ellipse((c - 9 * S, c - 9 * S, c + 9 * S, c + 9 * S), fill=(190, 255, 225, 255))
+    return im.resize((d, d), Image.LANCZOS)
+
+
+def _fade(layer: Image.Image, a: float) -> Image.Image:
+    a = max(0.0, min(1.0, a))
+    out = layer.copy()
+    out.putalpha(out.split()[3].point(lambda v: int(v * a)))
+    return out
+
+
+def intro_sequence(size: tuple[int, int]) -> list:
+    """Videoning boshiga qo'yiladigan kirish animatsiyasi: [(kadr, takror), ...]."""
+    if not INTRO:
+        return []
+    try:
+        W, H = _IW, _IH
+        top, bot = np.array([6, 20, 42], np.float32), np.array([16, 66, 104], np.float32)
+        t = np.linspace(0, 1, H, dtype=np.float32)[:, None, None]
+        grad = (top + (bot - top) * t) * np.ones((1, W, 1), np.float32)
+        bg = Image.fromarray(grad.astype(np.uint8), "RGB").convert("RGBA")
+        ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        od = ImageDraw.Draw(ov)
+        for r in range(180, 1500, 150):
+            od.ellipse((W / 2 - r, 500 - r, W / 2 + r, 500 + r), outline=(120, 200, 235, 22), width=2)
+        bg = Image.alpha_composite(bg, ov)
+
+        def text_layer(draw_fn) -> Image.Image:
+            lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw_fn(ImageDraw.Draw(lay), lay)
+            return lay
+
+        def centered(d, y, txt, f, fill, shadow=True):
+            tw = d.textlength(txt, font=f)
+            x = (W - tw) / 2
+            if shadow:
+                d.text((x + 2, y + 3), txt, font=f, fill=(0, 0, 0, 120))
+            d.text((x, y), txt, font=f, fill=fill)
+
+        def top_fn(d, lay):
+            centered(d, 62, "Oʻzgidromet | radar.meteo.uz", font(50, True), (255, 255, 255, 255))
+            centered(d, 128, "(radar ma'lumoti)", font(28), (170, 215, 240, 255), shadow=False)
+
+        def title_fn(d, lay):
+            centered(d, 770, "Radar monitoringi", font(78, True), (255, 255, 255, 255))
+
+        logo_path = find_logo()
+
+        def bottom_fn(d, lay):
+            f1, f2 = font(44, True), font(26)
+            t1, t2 = "@kuzatuv_meteo", "(radar tahlili)"
+            tw = max(d.textlength(t1, font=f1), d.textlength(t2, font=f2))
+            lw, gap, y0 = (200 if logo_path else 0), 28, 910
+            x0 = (W - (lw + (gap if lw else 0) + tw)) / 2
+            if logo_path:
+                lay.alpha_composite(Image.open(logo_path).convert("RGBA").resize((200, 200), Image.LANCZOS), (int(x0), y0))
+            tx = x0 + lw + (gap if lw else 0)
+            d.text((tx + 2, y0 + 55), t1, font=f1, fill=(0, 0, 0, 120))
+            d.text((tx, y0 + 52), t1, font=f1, fill=(255, 255, 255, 255))
+            d.text((tx, y0 + 112), t2, font=f2, fill=(170, 215, 240, 255))
+
+        top_l, title_l, bottom_l = text_layer(top_fn), text_layer(title_fn), text_layer(bottom_fn)
+        D = 470
+        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(glow).ellipse((W / 2 - D / 2 - 6, 249, W / 2 + D / 2 + 6, 255 + D + 6), fill=(80, 200, 255, 70))
+        glow = glow.filter(ImageFilter.GaussianBlur(28))
+
+        seq, n = [], max(12, INTRO_FRAMES)
+        last = None
+        for i in range(n):
+            lead = -35 + i * 540.0 / n  # 1.5 marta aylanadi
+            a_r = min(1.0, i / 6)
+            icon = _radar_icon(D, lead)
+            fr = Image.alpha_composite(bg, _fade(glow, a_r))
+            fr.alpha_composite(_fade(icon, a_r), (int(W / 2 - D / 2), 255))
+            fr = Image.alpha_composite(fr, _fade(top_l, i / 5))
+            fr = Image.alpha_composite(fr, _fade(title_l, (i - 5) / 6))
+            fr = Image.alpha_composite(fr, _fade(bottom_l, (i - 10) / 6))
+            last = fr.convert("RGB")
+            if last.size != size:
+                last = last.resize(size, Image.LANCZOS)
+            seq.append((last, 1))
+        seq.append((last, 4))  # oxirgi kadr 0.5 s ushlab turiladi
+        return seq
+    except Exception as exc:  # noqa: BLE001
+        log(f"Intro yasalmadi: {exc}")
+        return []
+
+
 # ------------------------------------------------------------------------ video
 def find_music() -> Path | None:
     """radar.mp3 ni qidiradi: MUSIC_FILE, skript yonida, music/ papkasida."""
@@ -977,6 +1122,7 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
     main = [(fr, MAIN_HOLD) for fr in frames] + [(frames[-1], MAIN_HOLD * 3)]
     # Yaqinlashtirilgan animatsiya odatda oxirida (ZOOM_FIRST=1 bo'lsa, boshida)
     seq = list(tail or []) + main if ZOOM_FIRST else main + list(tail or [])
+    seq = intro_sequence(frames[0].size) + seq
     n = 0
     for fr, count in seq:
         first = tmp / f"f_{n:04d}.png"
@@ -989,7 +1135,7 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
     dur = n / FPS
     music = find_music()
 
-    def run(with_music: bool) -> None:
+    def run(with_music: bool, crf: int = 20, width: int = 0) -> None:
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(tmp / "f_%04d.png")]
         if with_music:
             cmd += ["-stream_loop", "-1", "-i", str(music),
@@ -997,21 +1143,34 @@ def make_video(frames: list[Image.Image], out_mp4: Path, tail: list | None = Non
         else:  # ovoz treki bo'lmasa Telegram MP4 ni GIF qilib ko'rsatadi
             cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100"]
         cmd += ["-map", "0:v", "-map", "1:a", "-t", f"{dur:.2f}",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "25",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-r", "25",
+                *(["-vf", f"scale={width}:-2"] if width else []),
                 "-c:a", "aac", "-b:a", "128k" if with_music else "32k", "-ar", "44100",
                 "-movflags", "+faststart", str(out_mp4)]
         subprocess.run(cmd, check=True, timeout=240)
 
+    LIMIT = 48 * 1024 * 1024  # Telegram Bot API: video 50 MB gacha
+
+    def encode(with_music: bool) -> None:
+        # hajm katta bo'lsa siqish kuchaytiriladi va kenglik kamaytiriladi
+        for crf, width in ((20, 0), (25, 0), (29, 1024), (33, 854)):
+            run(with_music, crf, width)
+            size = out_mp4.stat().st_size
+            log(f"Video hajmi: {size / 1048576:.1f} MB (crf={crf}, kenglik={width or VIDEO_WIDTH})")
+            if size <= LIMIT:
+                return
+        raise RuntimeError("video 48 MB dan kichik bo'lmadi")
+
     if music:
         try:
-            run(True)
+            encode(True)
             log(f"Musiqa qo'shildi: {music.name}")
             return out_mp4
         except Exception as exc:  # noqa: BLE001
-            log(f"Musiqa qo'shilmadi ({exc}), ovozsiz video yasaladi")
+            log(f"Musiqa bilan kodlash bo'lmadi ({exc}), ovozsiz urinib ko'riladi")
     else:
         log("radar.mp3 topilmadi, video ovozsiz")
-    run(False)
+    encode(False)
     return out_mp4
 
 
@@ -1187,7 +1346,9 @@ def main() -> int:
         log("Video va izoh yuborildi.")
     except Exception as exc:  # noqa: BLE001
         video_error = exc
-        log(f"Video xatosi: {exc}")
+        import traceback
+        log(f"Video xatosi: {type(exc).__name__}: {exc}")
+        log(traceback.format_exc())
         caption, rest = split_caption(message)
         try:
             send_photo(OUT / "radar_last.png", caption)

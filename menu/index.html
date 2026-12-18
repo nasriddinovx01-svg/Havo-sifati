@@ -23,6 +23,12 @@ a.card:active,a.card:hover{border-color:var(--accent)}
 .card span{color:var(--muted);font-size:13px}
 .arrow{margin-left:auto;color:var(--muted);font-size:20px}
 footer{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
+#viewer{position:fixed;inset:0;z-index:50;display:none;flex-direction:column;background:var(--bg)}
+#viewer.on{display:flex}
+.bar{display:flex;align-items:center;gap:10px;padding:max(8px,env(safe-area-inset-top)) 12px 8px;background:var(--card);border-bottom:1px solid var(--line)}
+.bar button{border:0;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font:700 14px/1 inherit;font-family:inherit;padding:10px 14px;border-radius:10px;cursor:pointer;flex:none}
+.bar .ttl{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#frame{flex:1;width:100%;border:0;background:var(--bg)}
 </style>
 </head>
 <body>
@@ -34,16 +40,48 @@ footer{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
   <div id="list"></div>
   <footer>Meteo Kuzatuv</footer>
 </div>
+<div id="viewer">
+  <div class="bar"><button id="back" type="button">‹ Menyu</button><div class="ttl" id="ttl"></div></div>
+  <iframe id="frame" allow="geolocation; fullscreen" title="Sayt"></iframe>
+</div>
 <script>
 const items = [
   {ic: "🌫️", t: "Havo sifati", d: "PM2.5 xaritasi, milliy me‘yor (ЎЕМ)", u: "https://nasriddinovx01-svg.github.io/Havo-sifati/"},
   {ic: "🌦️", t: "3 kunlik yog‘in va harorat taqsimoti prognozi", d: "Har 3 soatlik xarita", u: "https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"},
   {ic: "🌧️", t: "7 kunlik jami yog‘ingarchilik kutilmasi", d: "Hafta davomidagi yog‘in miqdori", u: "https://nasriddinovx01-svg.github.io/meteo-map/"},
-  {ic: "🌡️", t: "7 kunlik harorat kutilmasi", d: "Haftalik harorat prognozi", u: "https://nasriddinovx01-svg.github.io/Yog-in-prognoz/"}
+  {ic: "🌡️", t: "7 kunlik harorat kutilmasi", d: "Haftalik harorat prognozi", u: "https://nasriddinovx01-svg.github.io/7kunlik_harorat/"},
+  {ic: "🌁", t: "Tuman monitoringi", d: "Tuman holati va ko‘rinish masofasi", u: "https://nasriddinovx01-svg.github.io/Tuman/"}
 ];
 document.getElementById("list").innerHTML = items.map(i =>
-  `<a class="card" href="${i.u}"><div class="ic">${i.ic}</div><div><b>${i.t}</b><span>${i.d}</span></div><div class="arrow">›</div></a>`).join("");
-try { const tg = window.Telegram && Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
+  `<a class="card" href="${i.u}" data-u="${i.u}" data-t="${i.t}"><div class="ic">${i.ic}</div><div><b>${i.t}</b><span>${i.d}</span></div><div class="arrow">›</div></a>`).join("");
+
+const viewer = document.getElementById("viewer"), frame = document.getElementById("frame"), ttl = document.getElementById("ttl");
+let tg = null;
+try { tg = window.Telegram && Telegram.WebApp; if (tg) { tg.ready(); tg.expand(); } } catch (e) {}
+
+function openSite(u, t) {
+  ttl.textContent = t;
+  frame.src = u;
+  viewer.classList.add("on");
+  history.pushState({site: 1}, "");
+  try { if (tg && tg.BackButton) tg.BackButton.show(); } catch (e) {}
+}
+function closeSite() {
+  viewer.classList.remove("on");
+  frame.src = "about:blank";
+  try { if (tg && tg.BackButton) tg.BackButton.hide(); } catch (e) {}
+}
+document.getElementById("list").addEventListener("click", e => {
+  const a = e.target.closest("a.card");
+  if (!a) return;
+  e.preventDefault();
+  openSite(a.dataset.u, a.dataset.t);
+});
+document.getElementById("back").addEventListener("click", () => {
+  if (history.state && history.state.site) history.back(); else closeSite();
+});
+window.addEventListener("popstate", closeSite);
+try { if (tg && tg.BackButton) tg.BackButton.onClick(() => { if (history.state && history.state.site) history.back(); else closeSite(); }); } catch (e) {}
 </script>
 </body>
 </html>

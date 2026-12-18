@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Saytdan yog'in va harorat MP4 larini olib, Telegram kanalga yuboradi (09:00/09:05 va 15:00/15:05, Toshkent)."""
-import array, base64, json, os, statistics, sys, time, urllib.request
+import array, base64, json, os, shutil, statistics, subprocess, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 SITE = "https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"
@@ -59,6 +59,100 @@ def has_rain(d, regions):
     return best >= AREA
 
 
+# Serverdagi Chrome (Linux) AAC kodlay olmaydi. Sayt AudioEncoder(mp4a) ni so'raganda PCM ni yig'ib,
+# ffmpeg ga beramiz va tayyor AAC kadrlarini saytga qaytaramiz. Boshqa kodeklar (video) o'zgarmaydi.
+AAC_SHIM = r"""
+(() => {
+  const Native = window.AudioEncoder;
+  if (!Native) return;
+  const isAac = c => c && /^mp4a/i.test(c.codec || "");
+  class AacShim {
+    constructor(init) { this._i = init; this._state = "unconfigured"; this._cfg = null; this._ch = null; this._t0 = null; this._sr = 48000; this.encodeQueueSize = 0; }
+    get state() { return this._state; }
+    configure(cfg) { this._cfg = cfg; this._state = "configured"; }
+    encode(ad) {
+      const n = ad.numberOfChannels, f = ad.numberOfFrames;
+      if (this._t0 === null) { this._t0 = ad.timestamp; this._ch = Array.from({length: n}, () => []); }
+      for (let c = 0; c < n; c++) {
+        const a = new Float32Array(f);
+        ad.copyTo(a, {planeIndex: c, format: "f32-planar"});
+        this._ch[c].push(a);
+      }
+      this._sr = ad.sampleRate;
+    }
+    async flush() {
+      if (!this._ch || !this._ch[0].length) return;
+      const nch = this._cfg.numberOfChannels || this._ch.length;
+      const outSr = this._cfg.sampleRate || this._sr;
+      const len = this._ch[0].reduce((s, a) => s + a.length, 0);
+      const inter = new Float32Array(len * nch);
+      for (let c = 0; c < nch; c++) {
+        const src = this._ch[Math.min(c, this._ch.length - 1)];
+        let k = 0;
+        for (const a of src) for (let i = 0; i < a.length; i++) inter[(k++) * nch + c] = a[i];
+      }
+      const bytes = new Uint8Array(inter.buffer);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      const b64 = await window.__aac(btoa(bin), this._sr, outSr, nch, this._cfg.bitrate || 128000);
+      const raw = atob(b64), d = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) d[i] = raw.charCodeAt(i);
+      const frames = []; let pos = 0, asc = null;
+      while (pos + 7 <= d.length) {
+        if (d[pos] !== 0xFF || (d[pos + 1] & 0xF0) !== 0xF0) { pos++; continue; }
+        const hdr = (d[pos + 1] & 1) ? 7 : 9;
+        const fl = ((d[pos + 3] & 3) << 11) | (d[pos + 4] << 3) | (d[pos + 5] >> 5);
+        if (fl < hdr || pos + fl > d.length) break;
+        if (!asc) {
+          const obj = (d[pos + 2] >> 6) + 1, fi = (d[pos + 2] >> 2) & 15, cc = ((d[pos + 2] & 1) << 2) | (d[pos + 3] >> 6);
+          asc = new Uint8Array([(obj << 3) | (fi >> 1), ((fi & 1) << 7) | (cc << 3)]);
+        }
+        frames.push(d.slice(pos + hdr, pos + fl));
+        pos += fl;
+      }
+      const dur = Math.round(1024 * 1e6 / outSr);
+      frames.forEach((fr, i) => {
+        const chunk = new EncodedAudioChunk({type: "key", timestamp: this._t0 + i * dur, duration: dur, data: fr});
+        const meta = i === 0 ? {decoderConfig: {codec: this._cfg.codec, sampleRate: outSr, numberOfChannels: nch, description: asc}} : undefined;
+        this._i.output(chunk, meta);
+      });
+      this._ch = null; this._t0 = null;
+    }
+    close() { this._state = "closed"; }
+    reset() { this._ch = null; this._t0 = null; this._state = "unconfigured"; }
+  }
+  class AE {
+    constructor(init) { this._init = init; this._impl = null; }
+    configure(cfg) { this._impl = isAac(cfg) ? new AacShim(this._init) : new Native(this._init); this._impl.configure(cfg); }
+    encode(x) { this._impl.encode(x); }
+    flush() { return this._impl ? this._impl.flush() : Promise.resolve(); }
+    reset() { if (this._impl) this._impl.reset(); }
+    close() { if (this._impl) this._impl.close(); }
+    get state() { return this._impl ? this._impl.state : "unconfigured"; }
+    get encodeQueueSize() { return this._impl ? this._impl.encodeQueueSize : 0; }
+    static isConfigSupported(cfg) {
+      if (isAac(cfg)) return Promise.resolve({supported: true, config: {codec: cfg.codec, sampleRate: cfg.sampleRate, numberOfChannels: cfg.numberOfChannels, bitrate: cfg.bitrate}});
+      return Native.isConfigSupported(cfg);
+    }
+  }
+  window.AudioEncoder = AE;
+})();
+"""
+
+
+def aac_encode(b64, in_sr, out_sr, nch, bitrate):
+    """Brauzerdan kelgan float32 PCM (interleaved) -> ffmpeg -> AAC-LC (ADTS), base64."""
+    pcm = base64.b64decode(b64)
+    p = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(int(in_sr)), "-ac", str(int(nch)), "-i", "pipe:0",
+         "-ar", str(int(out_sr)), "-c:a", "aac", "-b:a", str(int(bitrate)), "-f", "adts", "pipe:1"],
+        input=pcm, capture_output=True, timeout=300)
+    if p.returncode != 0:
+        raise RuntimeError("ffmpeg xatosi: " + p.stderr.decode("utf-8", "ignore")[-300:])
+    print(f"Audio AAC ga o'girildi: {len(p.stdout) / 1024:.0f} KB", flush=True)
+    return base64.b64encode(p.stdout).decode()
+
+
 def render(kinds):
     from playwright.sync_api import sync_playwright
     out = {}
@@ -67,6 +161,11 @@ def render(kinds):
         page = browser.new_page(accept_downloads=True, timezone_id="Asia/Tashkent",
                                 viewport={"width": 1200, "height": 900})
         page.on("console", lambda m: m.type in ("error", "warning") and print("sayt:", m.text))
+        if shutil.which("ffmpeg"):
+            page.expose_function("__aac", aac_encode)
+            page.add_init_script(AAC_SHIM)
+        else:
+            print("OGOHLANTIRISH: ffmpeg topilmadi, audio kodlanmaydi (workflow'ga ffmpeg o'rnating)")
         page.goto(SITE, wait_until="load", timeout=120000)
         # T harorat kodi ichida (IIFE) yopiq, tashqaridan ko'rinmaydi -> tayyorlik #tstatus matni bilan tekshiriladi
         page.wait_for_function(

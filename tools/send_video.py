@@ -5,7 +5,7 @@ import json, os, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 SITE = "https://nasriddinovx01-svg.github.io/Yog-in-prognozi/"  # "Xaritani ochish" tugmasi uchun
-VIDEO_BASE = os.environ.get("VIDEO_BASE", "https://raw.githubusercontent.com/nasriddinovx01-svg/Yog-in-video/main/").strip()
+VIDEO_BASE = os.environ.get("VIDEO_BASE", "https://raw.githubusercontent.com/nasriddinovx01-svg/Yog-in-prognozi/videos/").strip()
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT = os.environ.get("CHAT", "").strip() or "@kuzatuv_meteo"  # air_alert.py bilan bir xil kanal (secret kerak emas)
 DRY = os.environ.get("DRY_RUN") == "true"  # sinov: videolar yuklab tekshiriladi, yuborilmaydi

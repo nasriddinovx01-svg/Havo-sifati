@@ -324,6 +324,11 @@ def fetch_radar_tile(args):
 # radar joylari taxminiy (lon, lat); aniq koordinata bo'lsa shu yerga yozing
 RADAR_POS = {"radar1": (69.27, 40.22), "radar2": (60.63, 41.55), "radar3": (64.42, 39.77), "radar4": (71.67, 41.00)}
 CLUTTER_KM = float(os.getenv("CLUTTER_KM", "35"))
+# Namangan (radar4) Farg'ona vodiysini qoplaydi: vodiy radar markaziga juda yaqin, shuning uchun
+# u yerda markaz atrofidagi tozalash radiusi kichik; boshqa radarlar uchun umumiy qiymat.
+CLUTTER_KM_BY_RADAR = {"radar4": float(os.getenv("CLUTTER_KM_NAMANGAN", "8"))}
+# Shu dBZ dan kuchli aks-sado haqiqiy yog'in hisoblanadi va hech qachon "soxta" deb o'chirilmaydi
+KEEP_DBZ = float(os.getenv("CLUTTER_KEEP_DBZ", "25"))
 SPECKLE = int(os.getenv("SPECKLE_PIXELS", "6"))
 
 
@@ -346,6 +351,8 @@ def static_pixels(frames: list) -> set:
 def remove_clutter(rid: str, tiles: dict, static: set = frozenset()) -> None:
     """Mayda nuqtalar va radar markazi atrofidan chiqmaydigan dog'larni o'chiradi."""
     arrays = {k: np.array(im) for k, im in tiles.items() if im is not None}
+    dbz_maps = {k: tile_dbz(im) for k, im in tiles.items() if im is not None}
+    removed_total = kept_total = 0
     echo = set()
     for (tx, ty), a in arrays.items():
         ys, xs = np.nonzero(a[..., 3] > 0)
@@ -353,7 +360,7 @@ def remove_clutter(rid: str, tiles: dict, static: set = frozenset()) -> None:
     lon, lat = RADAR_POS[rid]
     cx, cy = lonlat_to_px(lon, lat, RADAR_Z)
     km_px = 156.543 * math.cos(math.radians(lat)) / 2 ** RADAR_Z
-    r2 = (CLUTTER_KM / km_px) ** 2
+    r2 = (CLUTTER_KM_BY_RADAR.get(rid, CLUTTER_KM) / km_px) ** 2
     while echo:
         stack = [echo.pop()]
         comp = []
@@ -366,11 +373,23 @@ def remove_clutter(rid: str, tiles: dict, static: set = frozenset()) -> None:
                     stack.append(n)
         near = sum((x - cx) ** 2 + (y - cy) ** 2 <= r2 for x, y in comp)
         fixed = len(comp) <= 150 and sum(p in static for p in comp) >= 0.6 * len(comp)
-        if len(comp) < SPECKLE or near >= 0.8 * len(comp) or fixed:
+        cmax = 0.0
+        for x, y in comp:
+            v = dbz_maps[(x // 256, y // 256)][y % 256, x % 256]
+            if v == v and v > cmax:  # nan emas
+                cmax = float(v)
+        strong_echo = cmax >= KEEP_DBZ
+        # kuchli aks-sado haqiqiy yog'in: faqat mayda dog'lar (speckle) o'chiriladi
+        if len(comp) < SPECKLE or (not strong_echo and (near >= 0.8 * len(comp) or fixed)):
+            removed_total += len(comp)
             for x, y in comp:
                 arrays[(x // 256, y // 256)][y % 256, x % 256, 3] = 0
+        else:
+            kept_total += len(comp)
     for k, a in arrays.items():
         tiles[k] = Image.fromarray(a, "RGBA")
+    if removed_total:
+        log(f"  {rid}: tozalashda {removed_total} piksel o'chirildi, {kept_total} saqlandi")
 
 
 # --------------------------------------------------------------------- asos xarita

@@ -47,6 +47,22 @@ WINDOW_MIN = int(os.getenv("WINDOW_MINUTES", "60"))
 STEP_MIN = 5
 STRONG_DBZ = float(os.getenv("STRONG_DBZ", "40"))  # "kuchli yog'in" chegarasi
 MIN_PIXELS = int(os.getenv("MIN_PIXELS", "3"))     # shovqinni kesish
+ALPHA_MIN = int(os.getenv("ALPHA_MIN", "90"))      # kuchsiz aks-sado shaffofroq chiziladi (avval 200 edi)
+COLOR_TOL = float(os.getenv("COLOR_TOL", "90"))    # legenda rangiga moslik (avval 70)
+MAIN_PIXELS = int(os.getenv("MAIN_PIXELS", "6"))   # "asosiy bulut" uchun minimal piksel (avval 15)
+MAIN_DBZ = float(os.getenv("MAIN_DBZ", "10"))      # "asosiy bulut" uchun minimal dBZ (avval 20)
+# Farg'ona vodiysi (diagnostika uchun): lon_min, lat_min, lon_max, lat_max
+VALLEY_BOX = (70.3, 39.8, 73.7, 41.5)
+VALLEY_KEY = "__vodiy__"
+VALLEY_LABEL = "Farg'ona vodiysi"
+VALLEY_NAMES = ("namangan", "andij", "farg")        # Farg'ona vodiysi viloyatlari (normallashgan nomlar)
+TOL_S = int(os.getenv("FRAME_TOL_S", "450"))        # slotga moslash: +-7.5 daqiqa (avval 150 sek edi)
+HOLD_S = int(os.getenv("FRAME_HOLD_S", "900"))      # kadr yo'q bo'lsa radarning oldingi kadri (15 daqiqagacha) ushlab turiladi
+KEEP_MIN_PIXELS = int(os.getenv("CLUTTER_KEEP_MIN_PX", "40"))  # kuchli aks-sado "haqiqiy" bo'lishi uchun minimal kattalik
+ROUGH_DB = float(os.getenv("ROUGH_DB", "10"))       # qo'shni piksellar orasidagi o'rtacha dBZ farqi (soxta dog' belgisi)
+ROUGH_MAX_PIXELS = int(os.getenv("ROUGH_MAX_PX", "150"))
+SUSPECT_REGIONS = os.getenv("SUSPECT_REGIONS", "qashqadaryo,navoiy")  # soxta signal ko'p chiqadigan viloyatlar
+SUSPECT_MIN_PIXELS = int(os.getenv("SUSPECT_MIN_PX", "60"))           # shu viloyatlarda bundan kichik dog'lar o'chiriladi
 VIDEO_WIDTH = int(os.getenv("VIDEO_WIDTH", "1280"))
 MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.25"))  # radar.mp3 ovoz balandligi
 BBOX = (55.5, 36.5, 74.0, 46.0)  # lon_min, lat_min, lon_max, lat_max (O'zbekiston + atrof)
@@ -302,6 +318,15 @@ def nearest_frame(frames: list, slot: datetime, tol_s: int = 150):
     return best[1] if best else None
 
 
+def frame_for_slot(frames: list, slot: datetime):
+    """Slotga eng yaqin kadr (+-TOL_S); bo'lmasa shu radarning slotdan oldingi eng so'nggi kadri (HOLD_S gacha)."""
+    st = nearest_frame(frames, slot, TOL_S)
+    if st:
+        return st
+    prev = [(dt, stamp) for dt, stamp in frames if 0 <= (slot - dt).total_seconds() <= HOLD_S]
+    return max(prev)[1] if prev else None
+
+
 def radar_tile_range() -> tuple[range, range]:
     x0, y0 = lonlat_to_px(BBOX[0], BBOX[3], RADAR_Z)
     x1, y1 = lonlat_to_px(BBOX[2], BBOX[1], RADAR_Z)
@@ -348,11 +373,46 @@ def static_pixels(frames: list) -> set:
     return out
 
 
-def remove_clutter(rid: str, tiles: dict, static: set = frozenset()) -> None:
-    """Mayda nuqtalar va radar markazi atrofidan chiqmaydigan dog'larni o'chiradi."""
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z]", "", str(name).lower())
+
+
+def px_to_lonlat(x: float, y: float, z: int | None = None) -> tuple[float, float]:
+    n = (2 ** (RADAR_Z if z is None else z)) * 256
+    lon = x / n * 360.0 - 180.0
+    lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
+    return lon, lat
+
+
+def suspect_areas(districts: list[dict]) -> list[dict]:
+    names = [_norm(n) for n in SUSPECT_REGIONS.split(",") if n.strip()]
+    return [d for d in districts if any(_norm(d["region"]).startswith(n) for n in names)]
+
+
+def in_areas(lon: float, lat: float, areas: list[dict]) -> bool:
+    a, b = np.array([lon]), np.array([lat])
+    for d in areas:
+        x0, y0, x1, y1 = d["bounds"]
+        if not (x0 <= lon <= x1 and y0 <= lat <= y1):
+            continue
+        for poly in d["polys"]:
+            ins = points_in_ring(a, b, poly[0])
+            for hole in poly[1:]:
+                ins &= ~points_in_ring(a, b, hole)
+            if ins.any():
+                return True
+    return False
+
+
+def remove_clutter(rid: str, tiles: dict, static: set = frozenset(), suspect: list | None = None) -> None:
+    """Soxta aks-sadolarni o'chiradi: mayda dog'lar, radar markazi atrofi, doimiy piksellar,
+    "g'adir-budir" (ranglari tartibsiz) mayda dog'lar va Qashqadaryo/Navoiydagi mayda dog'lar.
+    Katta (>= KEEP_MIN_PIXELS) va kuchli (>= KEEP_DBZ) bo'lsa, haqiqiy yog'in deb saqlanadi."""
+    suspect = suspect or []
     arrays = {k: np.array(im) for k, im in tiles.items() if im is not None}
     dbz_maps = {k: tile_dbz(im) for k, im in tiles.items() if im is not None}
     removed_total = kept_total = 0
+    reasons = {"mayda": 0, "markaz": 0, "doimiy": 0, "g'adir": 0, "hudud": 0}
     echo = set()
     for (tx, ty), a in arrays.items():
         ys, xs = np.nonzero(a[..., 3] > 0)
@@ -371,25 +431,47 @@ def remove_clutter(rid: str, tiles: dict, static: set = frozenset()) -> None:
                 if n in echo:
                     echo.remove(n)
                     stack.append(n)
+        size = len(comp)
         near = sum((x - cx) ** 2 + (y - cy) ** 2 <= r2 for x, y in comp)
-        fixed = len(comp) <= 150 and sum(p in static for p in comp) >= 0.6 * len(comp)
-        cmax = 0.0
+        fixed = size <= 150 and sum(p in static for p in comp) >= 0.6 * size
+        vals = {}
         for x, y in comp:
             v = dbz_maps[(x // 256, y // 256)][y % 256, x % 256]
-            if v == v and v > cmax:  # nan emas
-                cmax = float(v)
-        strong_echo = cmax >= KEEP_DBZ
-        # kuchli aks-sado haqiqiy yog'in: faqat mayda dog'lar (speckle) o'chiriladi
-        if len(comp) < SPECKLE or (not strong_echo and (near >= 0.8 * len(comp) or fixed)):
-            removed_total += len(comp)
+            if v == v:
+                vals[(x, y)] = float(v)
+        cmax = max(vals.values(), default=0.0)
+        strong_real = size >= KEEP_MIN_PIXELS and cmax >= KEEP_DBZ
+
+        why = None
+        if size < SPECKLE:
+            why = "mayda"
+        elif not strong_real and near >= 0.8 * size:
+            why = "markaz"
+        elif not strong_real and fixed:
+            why = "doimiy"
+        elif size <= ROUGH_MAX_PIXELS and vals:
+            diffs = [abs(v - vals[n]) for (x, y), v in vals.items()
+                     for n in ((x + 1, y), (x, y + 1)) if n in vals]
+            if diffs and sum(diffs) / len(diffs) >= ROUGH_DB:
+                why = "g'adir"
+        if why is None and suspect and size < SUSPECT_MIN_PIXELS:
+            mx = sum(x for x, _ in comp) / size
+            my = sum(y for _, y in comp) / size
+            clon, clat = px_to_lonlat(mx, my)
+            if in_areas(clon, clat, suspect):
+                why = "hudud"
+        if why:
+            reasons[why] += size
+            removed_total += size
             for x, y in comp:
                 arrays[(x // 256, y // 256)][y % 256, x % 256, 3] = 0
         else:
-            kept_total += len(comp)
+            kept_total += size
     for k, a in arrays.items():
         tiles[k] = Image.fromarray(a, "RGBA")
     if removed_total:
-        log(f"  {rid}: tozalashda {removed_total} piksel o'chirildi, {kept_total} saqlandi")
+        det = ", ".join(f"{k}={v}" for k, v in reasons.items() if v)
+        log(f"  {rid}: tozalashda {removed_total} piksel o'chirildi ({det}), {kept_total} saqlandi")
 
 
 # --------------------------------------------------------------------- asos xarita
@@ -522,9 +604,31 @@ def tile_dbz(img: Image.Image):
     rgb, alpha = a[..., :3], a[..., 3]
     dist = np.sqrt(((rgb[:, :, None, :] - LEG_RGB[None, None, :, :]) ** 2).sum(-1))
     idx = dist.argmin(-1)
-    ok = (alpha >= 200) & (dist.min(-1) <= 70)
+    ok = (alpha >= ALPHA_MIN) & (dist.min(-1) <= COLOR_TOL)
     dbz = np.where(ok, LEG_DBZ[idx], np.nan)
     return dbz
+
+
+def valley_diag(stage: str, tiles_by_radar: dict) -> None:
+    """Farg'ona vodiysi qutisida har bir radar bo'yicha aks-sado piksellari sonini loglaydi."""
+    x0, y0, x1, y1 = VALLEY_BOX
+    for rid, tiles in tiles_by_radar.items():
+        raw = valid = strong = 0
+        mx = 0.0
+        for (x, y), img in tiles.items():
+            if img is None:
+                continue
+            a = np.asarray(img)[..., 3]
+            dbz = tile_dbz(img)
+            py, px = np.mgrid[0:img.height, 0:img.width]
+            lon, lat = tile_px_to_lonlat(RADAR_Z, x, y, px, py, img.width)
+            m = (lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)
+            raw += int(((a > 0) & m).sum())
+            v = m & ~np.isnan(dbz)
+            valid += int(v.sum())
+            if v.any():
+                mx = max(mx, float(np.nanmax(dbz[v])))
+        log(f"  [vodiy:{stage}] {rid} ({RADARS[rid]}): xom={raw}, dBZ o'qildi={valid}, max={mx:.0f}")
 
 
 def strong_zones(tiles_by_radar: dict, districts: list[dict], threshold: float = STRONG_DBZ) -> dict:
@@ -589,7 +693,7 @@ def region_lines(zones: dict, districts: list[dict]) -> str:
 
 def is_main(z: dict) -> bool:
     """Asosiy namli bulut: yetarlicha katta va juda kuchsiz emas."""
-    return z["pixels"] >= 15 and z["max"] >= 20
+    return z["pixels"] >= MAIN_PIXELS and z["max"] >= MAIN_DBZ
 
 
 def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
@@ -915,14 +1019,20 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
     zones = {i: z for i, z in zones.items() if is_main(z)} or zones
     groups: dict[str, list[int]] = {}
     for i in zones:
-        groups.setdefault(districts[i]["region"], []).append(i)
+        r_ = districts[i]["region"]
+        groups.setdefault(VALLEY_KEY if _norm(r_).startswith(VALLEY_NAMES) else r_, []).append(i)
     top = sorted(groups.items(), key=lambda g: (sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])), reverse=True)[:4]
 
     out: list = []
     for region, ids in top:
         hi = set(ids)
-        x0, y0 = px(min(zones[i]["box"][0] for i in ids), max(zones[i]["box"][3] for i in ids))
-        x1, y1 = px(max(zones[i]["box"][2] for i in ids), min(zones[i]["box"][1] for i in ids))
+        bx0, by0 = min(zones[i]["box"][0] for i in ids), min(zones[i]["box"][1] for i in ids)
+        bx1, by1 = max(zones[i]["box"][2] for i in ids), max(zones[i]["box"][3] for i in ids)
+        if region == VALLEY_KEY:  # Namangan, Andijon, Farg'ona bitta ko'rinishda: butun vodiy
+            bx0, by0 = min(bx0, VALLEY_BOX[0]), min(by0, VALLEY_BOX[1])
+            bx1, by1 = max(bx1, VALLEY_BOX[2]), max(by1, VALLEY_BOX[3])
+        x0, y0 = px(bx0, by1)
+        x1, y1 = px(bx1, by0)
         cw = min(w, max((x1 - x0) * 1.45, (y1 - y0) * 1.45 * w / h, 360))
         ch = cw * h / w
         left = min(max((x0 + x1) / 2 - cw / 2, 0), w - cw)
@@ -933,7 +1043,7 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
             names = ""
         else:
             names = ", ".join(districts[i]["title"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
-        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {region_label(region)}"
+        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {VALLEY_LABEL if region == VALLEY_KEY else region_label(region)}"
 
         def label(img: Image.Image, when: str) -> Image.Image:
             td = ImageDraw.Draw(img)
@@ -1285,10 +1395,12 @@ def main() -> int:
 
     # har bir slot uchun har bir radardan eng yaqin kadr
     selection = {
-        slot: {rid: nearest_frame(fr, slot) for rid, fr in frames_by_radar.items()}
+        slot: {rid: frame_for_slot(fr, slot) for rid, fr in frames_by_radar.items()}
         for slot in slots
     }
 
+    for rid in RADARS:
+        log(f"  [kadr] {rid} ({RADARS[rid]}) oxirgi slot kadri: {selection[slots[-1]][rid] or 'YOQ'}")
     xr, yr = radar_tile_range()
     jobs = [
         (rid, stamp, x, y)
@@ -1306,9 +1418,20 @@ def main() -> int:
     if got == 0:
         raise RuntimeError("Birorta ham radar tile olinmadi (tile manzili o'zgargan bo'lishi mumkin).")
 
+    last_raw = {}
+    for (rid, stamp), t in tiles.items():
+        last_raw.setdefault(rid, {})[stamp] = t
+    valley_diag("tozalashdan oldin", {rid: d[max(d)] for rid, d in last_raw.items()})
+
     static = {rid: static_pixels([t for (r, _), t in tiles.items() if r == rid]) for rid in RADARS}
+    suspect = suspect_areas(districts)
     for (rid, _), t in tiles.items():
-        remove_clutter(rid, t, static[rid])
+        remove_clutter(rid, t, static[rid], suspect)
+
+    last_clean = {}
+    for (rid, stamp), t in tiles.items():
+        last_clean.setdefault(rid, {})[stamp] = t
+    valley_diag("tozalashdan keyin", {rid: d[max(d)] for rid, d in last_clean.items()})
 
     base = build_basemap(districts)
 
@@ -1340,6 +1463,8 @@ def main() -> int:
     }
     zones = strong_zones(last_tiles, districts)
     rain = strong_zones(last_tiles, districts, -100)
+    for i, z in sorted(rain.items(), key=lambda t: districts[t[0]]["region"]):
+        log(f"  [zona] {districts[i]['region']}/{districts[i]['name']}: piksel={z['pixels']}, max={z['max']:.0f}, asosiy={is_main(z)}")
     latest = max(f[-1][0] for f in frames_by_radar.values() if f)
     stale_min = int((now - latest).total_seconds() // 60)
     rain = {i: z for i, z in rain.items() if is_main(z)}

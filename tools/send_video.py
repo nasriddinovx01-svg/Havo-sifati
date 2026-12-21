@@ -16,23 +16,18 @@ NOTE = ("Eslatma: ushbu prognozlar norasmiy bo'lib, xalqaro modellarning umumiy 
 
 
 def fetch(name):
-    with urllib.request.urlopen(f"{VIDEO_BASE}{name}?v={int(time.time())}", timeout=120) as r:
+    q = "" if VIDEO_BASE.startswith("file:") else f"?v={int(time.time())}"
+    with urllib.request.urlopen(f"{VIDEO_BASE}{name}{q}", timeout=120) as r:
         return r.read()
 
 
-def fresh_meta(slot):
-    """Bugun slot soatidan (08 yoki 14) keyin tayyorlangan videolar meta.json da paydo bo'lishini kutadi (ko'pi bilan 40 daqiqa)."""
-    since = datetime.now(TK).replace(hour=slot, minute=0, second=0, microsecond=0).timestamp() * 1000
-    for _ in range(21):
-        try:
-            m = json.loads(fetch("meta.json"))
-            if DRY or min(m["yogin"]["saved"], m["harorat"]["saved"]) >= since:
-                return m
-        except Exception as e:
-            print("meta.json o'qilmadi:", type(e).__name__, flush=True)
-        print("Bugungi video hali tayyor emas, kutyapman...", flush=True)
-        time.sleep(120)
-    sys.exit("Bugungi video tayyorlanmagan, hech narsa yuborilmadi")
+def fresh_meta():
+    """Shu ishga tushishda tayyorlangan meta.json; ma'lumot 14 soatdan eski bo'lsa yubormaydi."""
+    m = json.loads(fetch("meta.json"))
+    saved = min(m["yogin"]["saved"], m["harorat"]["saved"]) / 1000
+    if time.time() - saved > 14 * 3600:
+        sys.exit(f"Ma'lumot eskirgan ({datetime.fromtimestamp(saved, TK):%d.%m %H:%M}): update.py ishlamayapti, hech narsa yuborilmadi")
+    return m
 
 
 def download(info, kind):
@@ -79,8 +74,8 @@ def wait_until(hour, minute):
 def main():
     if not DRY and not TOKEN:
         sys.exit("TELEGRAM_BOT_TOKEN yo'q")
-    slot = 8 if datetime.now(TK).hour < 14 else 14  # ertalabki yoki kunduzgi yuborish
-    meta = fresh_meta(slot)
+    slot = 8 if datetime.now(TK).hour < 12 else 14  # ertalabki yoki kunduzgi yuborish
+    meta = fresh_meta()
     rain = meta.get("rain", False)
     print("Yog'in bor:", rain, flush=True)
     videos = {}

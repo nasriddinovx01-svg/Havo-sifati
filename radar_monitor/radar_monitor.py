@@ -55,7 +55,7 @@ MAIN_DBZ = float(os.getenv("MAIN_DBZ", "10"))      # "asosiy bulut" uchun minima
 VALLEY_BOX = (70.3, 39.8, 73.7, 41.5)
 VALLEY_KEY = "__vodiy__"
 VALLEY_LABEL = "Farg'ona vodiysi"
-VALLEY_NAMES = ("namangan", "andij", "farg")        # Farg'ona vodiysi viloyatlari (normallashgan nomlar)
+VALLEY_NAMES = ("namangan", "andij", "farg", "ferg")        # Farg'ona vodiysi viloyatlari (normallashgan nomlar)
 TOL_S = int(os.getenv("FRAME_TOL_S", "450"))        # slotga moslash: +-7.5 daqiqa (avval 150 sek edi)
 HOLD_S = int(os.getenv("FRAME_HOLD_S", "900"))      # kadr yo'q bo'lsa radarning oldingi kadri (15 daqiqagacha) ushlab turiladi
 KEEP_MIN_PIXELS = int(os.getenv("CLUTTER_KEEP_MIN_PX", "40"))  # kuchli aks-sado "haqiqiy" bo'lishi uchun minimal kattalik
@@ -667,7 +667,8 @@ def strong_zones(tiles_by_radar: dict, districts: list[dict], threshold: float =
                 cur &= ~points_in_ring(plon, plat, hole)
             inside |= cur
         n = int(inside.sum())
-        if n >= MIN_PIXELS:
+        # vodiy tumanlari mayda: 1 piksel ham hisobga olinadi, saralash butun vodiy bo'yicha (main_zones)
+        if n >= (1 if in_valley(f["region"]) else MIN_PIXELS):
             elon, elat = plon[inside], plat[inside]
             box = [float(elon.min()), float(elat.min()), float(elon.max()), float(elat.max())]
             result[i] = {"pixels": n, "max": float(pd[inside].max()), "box": box,
@@ -694,6 +695,20 @@ def region_lines(zones: dict, districts: list[dict]) -> str:
 def is_main(z: dict) -> bool:
     """Asosiy namli bulut: yetarlicha katta va juda kuchsiz emas."""
     return z["pixels"] >= MAIN_PIXELS and z["max"] >= MAIN_DBZ
+
+
+def in_valley(region: str) -> bool:
+    return _norm(region).startswith(VALLEY_NAMES)
+
+
+def main_zones(zones: dict, districts: list[dict]) -> dict:
+    """Vodiy tashqarisida har bir tuman alohida, vodiyda esa uchala viloyat yig'indisi tekshiriladi."""
+    valley = {i: z for i, z in zones.items() if in_valley(districts[i]["region"])}
+    out = {i: z for i, z in zones.items() if i not in valley and is_main(z)}
+    if valley and is_main({"pixels": sum(z["pixels"] for z in valley.values()),
+                           "max": max(z["max"] for z in valley.values())}):
+        out.update(valley)
+    return out
 
 
 def zones_message(rain: dict, strong: dict, districts: list[dict], slot: datetime, stale_min: int) -> str:
@@ -1016,12 +1031,13 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
         f = fg if fg is not None else vm.render_fg(box, w, h, hi, strong, ss)
         return Image.alpha_composite(img, f).convert("RGB")
 
-    zones = {i: z for i, z in zones.items() if is_main(z)} or zones
+    zones = main_zones(zones, districts) or zones
     groups: dict[str, list[int]] = {}
     for i in zones:
         r_ = districts[i]["region"]
-        groups.setdefault(VALLEY_KEY if _norm(r_).startswith(VALLEY_NAMES) else r_, []).append(i)
-    top = sorted(groups.items(), key=lambda g: (sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])), reverse=True)[:4]
+        groups.setdefault(VALLEY_KEY if in_valley(r_) else r_, []).append(i)
+    top = sorted(groups.items(), key=lambda g: (g[0] == VALLEY_KEY, sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])),
+                 reverse=True)[:4]  # vodiyda signal bo'lsa, u doim birinchi ko'rsatiladi
 
     out: list = []
     for region, ids in top:
@@ -1467,7 +1483,7 @@ def main() -> int:
         log(f"  [zona] {districts[i]['region']}/{districts[i]['name']}: piksel={z['pixels']}, max={z['max']:.0f}, asosiy={is_main(z)}")
     latest = max(f[-1][0] for f in frames_by_radar.values() if f)
     stale_min = int((now - latest).total_seconds() // 60)
-    rain = {i: z for i, z in rain.items() if is_main(z)}
+    rain = main_zones(rain, districts)
     zones = {i: z for i, z in zones.items() if i in rain}
     message = zones_message(rain, zones, districts, last_slot, stale_min)
     log(message)

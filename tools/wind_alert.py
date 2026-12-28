@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Reads the ready forecast of the wind map (wind.json) and warns the channel in advance
+about strong gusts,
+with the PNG that the map itself draws. Same threshold, interpolation and 12-hour windows as index.html.
+
+Environment: TELEGRAM_BOT_TOKEN, CHAT, WIND_BASE (folder or site URL that holds index.html,
+wind.json and districts.json), WIND_PANEL (button link), STATE_IN, STATE_OUT, DRY_RUN.
+"""
+import functools
+import http.server
+import json
+import os
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timedelta, timezone
+
+TG = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+CHAT = os.environ.get("CHAT") or "@kuzatuv_meteo"
+BASE = (os.environ.get("WIND_BASE") or ".").rstrip("/")
+PANEL = os.environ.get("WIND_PANEL", "").strip()
+STATE_IN = os.environ.get("STATE_IN", "wind_state.json")
+STATE_OUT = os.environ.get("STATE_OUT", "wind_state_out.json")
+DRY_RUN = os.environ.get("DRY_RUN", "") == "true"
+
+AHEAD = 4                     # 12-hour windows to check: the current one and the next three
+TOP = 5                       # districts named per region
+BANDS = [(15, "🟡"), (18, "🟠"), (21, "🔴"), (25, "🟣"), (30, "🟤")]  # STRONG in index.html
+MIN = BANDS[0][0]
+TASHKENT = timezone(timedelta(hours=5))
+MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust",
+          "sentyabr", "oktyabr", "noyabr", "dekabr"]
+KEYS = ["name_uz", "name:uz", "ADM2_UZ", "district", "name", "NAME_2", "ADM2_EN", "shapeName"]
+
+
+# headline and advice for each band, in the order of BANDS
+ADVICE = [
+    ("🌬 Shamol kuchayishi mumkin",
+     "Balkon va hovlidagi yengil buyumlarni yig‘ishtirib qo‘ying. Yo‘lda chang ko‘tarilishi "
+     "mumkin, biroz ehtiyot bo‘ling."),
+    ("💨 Kuchli shamol kutilmoqda",
+     "Deraza va eshiklarni yaxshilab yoping. Daraxt va reklama taxtalari ostida turmang, "
+     "mashinani ulardan uzoqroqqa qo‘ying."),
+    ("⚠️ Juda kuchli shamol kutilmoqda",
+     "Imkon bo‘lsa, ko‘chaga kamroq chiqing. Tom, so‘ri va issiqxona qoplamalarini mahkamlang, "
+     "balandlikdagi ishlarni keyinga qoldiring."),
+    ("⚠️ Xavfli shamol kutilmoqda",
+     "Zarurat bo‘lmasa, uydan chiqmang va safarni keyinga qoldiring. Derazalardan uzoqroq "
+     "turing, bolalarni tashqariga chiqarmang."),
+    ("🚨 O‘ta xavfli shamol kutilmoqda",
+     "Bino ichida, derazasiz xona yoki yo‘lakda bo‘ling. Uzilgan simlarga yaqinlashmang. "
+     "Xavf tug‘ilsa, 112 ga qo‘ng‘iroq qiling."),
+]
+
+
+def level(v):
+    """Index of the colour band, -1 below the threshold."""
+    return sum(v >= edge for edge, _ in BANDS) - 1
+
+
+def load(name):
+    for path in (name, "data/" + name):
+        src = BASE + "/" + path
+        for attempt in range(3):
+            try:
+                if src.startswith("http"):
+                    with urllib.request.urlopen(src + "?t=%d" % time.time(), timeout=60) as r:
+                        return json.load(r)
+                with open(src, encoding="utf-8") as f:
+                    return json.load(f)
+            except (FileNotFoundError, urllib.error.HTTPError):
+                break
+            except Exception as e:
+                print("  cannot read %s: %s" % (src, e), file=sys.stderr)
+                time.sleep(3 * (attempt + 1))
+    raise SystemExit("cannot load %s from %s" % (name, BASE))
+
+
+def polygons(f):
+    g = f["geometry"]
+    if g["type"] == "Polygon":
+        return [g["coordinates"]]
+    return g["coordinates"] if g["type"] == "MultiPolygon" else []
+
+
+def inside(lon, lat, polys):
+    c = False
+    for poly in polys:
+        for ring in poly:
+            for p, q in zip(ring, ring[-1:] + ring[:-1]):
+                if (p[1] > lat) != (q[1] > lat) and \
+                        lon < (q[0] - p[0]) * (lat - p[1]) / (q[1] - p[1]) + p[0]:
+                    c = not c
+    return c
+
+
+def samples(polys):
+    """Points inside a district every 0.05 degrees, plus its border."""
+    border = [(p[0], p[1]) for poly in polys for p in poly[0]]
+    xs, ys = [p[0] for p in border], [p[1] for p in border]
+    pts, lat = list(border), min(ys)
+    while lat <= max(ys):
+        lon = min(xs)
+        while lon <= max(xs):
+            if inside(lon, lat, polys):
+                pts.append((lon, lat))
+            lon += 0.05
+        lat += 0.05
+    return pts
+
+
+def weights(t):
+    t2, t3 = t * t, t * t * t
+    return (-.5 * t3 + t2 - .5 * t, 1.5 * t3 - 2.5 * t2 + 1,
+            -1.5 * t3 + 2 * t2 + .5 * t, .5 * t3 - .5 * t2)
+
+
+def at(lat, lon, grid, frame):
+    """Limited bicubic interpolation, the same as at() in index.html."""
+    ny, nx = grid["ny"], grid["nx"]
+    gy, gx = (lat - grid["s"]) / grid["step"], (lon - grid["w"]) / grid["step"]
+    if gx < 0 or gy < 0 or gx > nx - 1 or gy > ny - 1:
+        return None
+    x0, y0 = min(int(gx), nx - 2), min(int(gy), ny - 2)
+
+    def val(y, x):
+        return frame[max(0, min(ny - 1, y)) * nx + max(0, min(nx - 1, x))]
+
+    c = [val(y0, x0), val(y0, x0 + 1), val(y0 + 1, x0), val(y0 + 1, x0 + 1)]
+    if None in c:
+        return None
+    wx, wy = weights(gx - x0), weights(gy - y0)
+    out = 0.0
+    for j in range(4):
+        for i in range(4):
+            v = val(y0 + j - 1, x0 + i - 1)
+            out += (c[0] if v is None else v) * wx[i] * wy[j]
+    return max(min(c), min(max(c), out))
+
+
+def windows(data, now):
+    """(start, gust maximum per grid node) for the coming 00-12 / 12-00 Tashkent windows."""
+    half, offset = 12 * 3600, 5 * 3600
+    first = int((now + offset) // half) * half - offset
+    out = []
+    for w in range(AHEAD):
+        a = first + w * half
+        # hours that have already passed are not a warning
+        ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t > now - 3600]
+        if not ix:
+            continue
+        frame = []
+        for n in range(len(data["frames"][0])):
+            vals = [data["frames"][i][n]["gmax"] for i in ix]
+            frame.append(max((v for v in vals if v is not None), default=None))
+        out.append((a, frame))
+    return out
+
+
+def forecast(data, districts, now):
+    """{window start: {region: [(gust, district), ...]}} for gusts of MIN and above."""
+    grid = data["grid"]
+    areas = []
+    for f in districts["features"]:
+        p = f.get("properties") or {}
+        name = next((p[k] for k in KEYS if p.get(k)), None)
+        if name:
+            areas.append((p.get("region") or "O‘zbekiston", name, samples(polygons(f))))
+    out = {}
+    for start, frame in windows(data, now):
+        regions = {}
+        for region, name, pts in areas:
+            values = (at(lat, lon, grid, frame) for lon, lat in pts)
+            top = max((v for v in values if v is not None), default=0)
+            if top >= MIN:
+                regions.setdefault(region, []).append((top, name))
+        if regions:
+            out[start] = {r: sorted(d, reverse=True) for r, d in regions.items()}
+    return out
+
+
+def fresh(found, sent):
+    """Windows worth posting: never posted, a new region, or a stronger colour band."""
+    out = {}
+    for start, regions in found.items():
+        old = sent.get(str(start), {})
+        if any(level(d[0][0]) > old.get(r, -1) for r, d in regions.items()):
+            out[start] = regions
+    return out
+
+
+def title(start):
+    d = datetime.fromtimestamp(start, TASHKENT)
+    hours = "00:00 dan 12:00 gacha" if d.hour == 0 else "12:00 dan 00:00 gacha"
+    return "%d-%s, soat %s" % (d.day, MONTHS[d.month - 1], hours)
+
+
+def caption(start, regions):
+    """Short text under the picture; the districts are listed on the picture itself."""
+    order = sorted(regions.items(), key=lambda x: -x[1][0][0])
+    lines = "\n".join("%s %s — %.0f m/s gacha" % (BANDS[level(d[0][0])][1], r, d[0][0])
+                      for r, d in order)
+    head, advice = ADVICE[level(order[0][1][0][0])]  # strongest region decides
+    return ("<b>%s</b>\n🗓 %s\n\n%s\n\n%s\n\n"
+            "<i>ℹ️ Norasmiy ogohlantirish, model prognoziga asoslangan.</i>"
+            % (head, title(start), lines, advice))
+
+
+def pictures(starts):
+    """{window start: PNG bytes}, made by the map page's own png() function."""
+    from playwright.sync_api import sync_playwright
+
+    server, url = None, BASE + "/index.html"
+    if not BASE.startswith("http"):
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=BASE)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = "http://127.0.0.1:%d/index.html" % server.server_port
+    out = {}
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": 420, "height": 800})
+            page.goto(url, timeout=90000)
+            page.wait_for_function("wins && wins.length && districts", timeout=90000)
+            page.evaluate("setMode('gust')")
+            for start in starts:
+                i = page.evaluate("t => wins.findIndex(w => w.t === t)", start)
+                if i < 0:
+                    raise RuntimeError("the map has no window for %s" % title(start))
+                with page.expect_download(timeout=90000) as download:
+                    page.evaluate("i => png(i)", i)
+                with open(download.value.path(), "rb") as f:
+                    out[start] = f.read()
+            browser.close()
+    finally:
+        if server:
+            server.shutdown()
+    return out
+
+
+def send(text, photo):
+    fields = {"chat_id": CHAT, "caption": text, "parse_mode": "HTML"}
+    if PANEL:
+        fields["reply_markup"] = json.dumps(
+            {"inline_keyboard": [[{"text": "💨 Shamol xaritasi", "url": PANEL}]]})
+    mark = uuid.uuid4().hex
+    body = b"".join(
+        ('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (mark, k, v)).encode()
+        for k, v in fields.items())
+    body += ('--%s\r\nContent-Disposition: form-data; name="photo"; filename="shamol.png"\r\n'
+             "Content-Type: image/png\r\n\r\n" % mark).encode()
+    body += photo + ("\r\n--%s--\r\n" % mark).encode()
+    req = urllib.request.Request("https://api.telegram.org/bot%s/sendPhoto" % TG, data=body,
+                                 headers={"Content-Type": "multipart/form-data; boundary=" + mark})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return bool(json.load(r).get("ok"))
+    except urllib.error.HTTPError as e:
+        print("telegram error:", e.read().decode()[:300], file=sys.stderr)
+    except Exception as e:
+        print("telegram error:", e, file=sys.stderr)
+    return False
+
+
+def main():
+    state = {}
+    if os.path.exists(STATE_IN):
+        try:
+            with open(STATE_IN) as f:
+                state = json.load(f)
+        except Exception:
+            pass
+
+    now = time.time()
+    data = load("wind.json")
+    if not data.get("times") or max(data["times"]) < now + 24 * 3600:
+        print("wind.json is out of date", file=sys.stderr)
+        return 1
+    if len(data["frames"][0]) != data["grid"]["ny"] * data["grid"]["nx"]:
+        print("wind.json does not match its grid", file=sys.stderr)
+        return 1
+
+    found = forecast(data, load("districts.json"), now)
+    # forget windows that are over
+    sent = {k: v for k, v in state.get("sent", {}).items() if int(k) + 12 * 3600 > now}
+    news = fresh(found, sent)
+    code = 0
+    if not news:
+        print("nothing new to warn about")
+    else:
+        images = pictures(sorted(news))
+        for start in sorted(news):
+            text = caption(start, news[start])
+            print(text, "\n[PNG: %d bytes]\n" % len(images[start]))
+            if DRY_RUN:
+                with open("preview_%d.png" % start, "wb") as f:
+                    f.write(images[start])
+            elif send(text, images[start]):
+                old = sent.setdefault(str(start), {})
+                for r, d in news[start].items():
+                    old[r] = max(old.get(r, -1), level(d[0][0]))
+            else:
+                code = 1
+
+    with open(STATE_OUT, "w") as f:
+        json.dump({"sent": sent}, f)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

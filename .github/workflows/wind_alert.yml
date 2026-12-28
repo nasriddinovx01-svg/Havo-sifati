@@ -1,0 +1,37 @@
+name: wind-alert
+on:
+  schedule:
+    - cron: "30 */6 * * *"   # Toshkent: 05:30, 11:30, 17:30, 23:30
+  workflow_dispatch:
+concurrency: wind-alert
+jobs:
+  alert:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: wind_state.json
+          key: wind-state-${{ github.run_id }}
+          restore-keys: wind-state-
+      - run: pip install playwright==1.55.0 && playwright install --with-deps chromium
+      - run: |
+          python3 wind_alert.py > log.txt 2>&1 || { cat log.txt; echo "::error::$(tail -n 5 log.txt | tr '\n' ' ')"; exit 1; }
+          cat log.txt
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ vars.CHAT }}
+          WIND_PANEL: ${{ vars.WIND_PANEL }}
+          STATE_IN: wind_state.json
+          STATE_OUT: wind_state.json
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('wind_state.json') != ''
+        with:
+          path: wind_state.json
+          key: wind-state-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: preview
+          path: preview_*.png
+          if-no-files-found: ignore

@@ -146,9 +146,11 @@ def windows(data, now):
     The 05:30 and 17:30 runs see the next window 6.5 hours ahead, the 11:30 and 23:30 runs check it
     again just before it starts."""
     half, offset = 12 * 3600, 5 * 3600
-    a = int((now + LEAD + offset) // half) * half - offset
-    # hours that have already passed are not a warning
-    ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t > now - 3600]
+    # Select the first Tashkent 00:00/12:00 window that starts at least
+    # LEAD hours after the actual run time. Never start from an old model frame.
+    target = now + LEAD
+    a = ((int(target + offset) + half - 1) // half) * half - offset
+    ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t >= target]
     if not ix:
         return []
     frame = []

@@ -26,7 +26,7 @@ STATE_IN = os.environ.get("STATE_IN", "wind_state.json")
 STATE_OUT = os.environ.get("STATE_OUT", "wind_state_out.json")
 DRY_RUN = os.environ.get("DRY_RUN", "") == "true"
 
-AHEAD = 4                     # 12-hour windows to check: the current one and the next three
+LEAD = 7 * 3600               # announce the 12-hour window that contains now + 7 hours
 TOP = 5                       # districts named per region
 BANDS = [(15, "🟡"), (18, "🟠"), (21, "🔴"), (25, "🟣"), (30, "🟤")]  # STRONG in index.html
 MIN = BANDS[0][0]
@@ -142,22 +142,20 @@ def at(lat, lon, grid, frame):
 
 
 def windows(data, now):
-    """(start, gust maximum per grid node) for the coming 00-12 / 12-00 Tashkent windows."""
+    """[(start, gust maximum per grid node)] for the one 00-12 / 12-00 Tashkent window to announce.
+    The 05:30 and 17:30 runs see the next window 6.5 hours ahead, the 11:30 and 23:30 runs check it
+    again just before it starts."""
     half, offset = 12 * 3600, 5 * 3600
-    first = int((now + offset) // half) * half - offset
-    out = []
-    for w in range(AHEAD):
-        a = first + w * half
-        # hours that have already passed are not a warning
-        ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t > now - 3600]
-        if not ix:
-            continue
-        frame = []
-        for n in range(len(data["frames"][0])):
-            vals = [data["frames"][i][n]["gmax"] for i in ix]
-            frame.append(max((v for v in vals if v is not None), default=None))
-        out.append((a, frame))
-    return out
+    a = int((now + LEAD + offset) // half) * half - offset
+    # hours that have already passed are not a warning
+    ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t > now - 3600]
+    if not ix:
+        return []
+    frame = []
+    for n in range(len(data["frames"][0])):
+        vals = [data["frames"][i][n]["gmax"] for i in ix]
+        frame.append(max((v for v in vals if v is not None), default=None))
+    return [(a, frame)]
 
 
 def forecast(data, districts, now):

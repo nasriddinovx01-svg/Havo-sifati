@@ -9,6 +9,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4          # prognoz boshqa akkauntdagi ochiq repodan olinadi
+        with:
+          repository: ${{ vars.DATA_REPO }}
+          path: site
+      - run: test -f site/wind.json || { echo "::error::DATA_REPO variable bo'sh yoki noto'g'ri"; exit 1; }
       - uses: actions/cache/restore@v4
         with:
           path: wind_state.json
@@ -21,6 +26,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT: ${{ vars.CHAT }}
+          WIND_BASE: site
           WIND_PANEL: ${{ vars.WIND_PANEL }}
           STATE_IN: wind_state.json
           STATE_OUT: wind_state.json

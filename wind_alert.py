@@ -26,7 +26,7 @@ STATE_IN = os.environ.get("STATE_IN", "wind_state.json")
 STATE_OUT = os.environ.get("STATE_OUT", "wind_state_out.json")
 DRY_RUN = os.environ.get("DRY_RUN", "") == "true"
 
-LEAD = 7 * 3600               # announce the 12-hour window that contains now + 7 hours
+LEAD = 6 * 3600               # announce the next 12-hour window 6 hours in advance
 TOP = 5                       # districts named per region
 BANDS = [(15, "🟡"), (18, "🟠"), (21, "🔴"), (25, "🟣"), (30, "🟤")]  # STRONG in index.html
 MIN = BANDS[0][0]
@@ -197,14 +197,19 @@ def title(start):
 
 
 def caption(start, regions):
-    """Short text under the picture; the districts are listed on the picture itself."""
+    """List each affected region and its districts with forecast gust speeds."""
     order = sorted(regions.items(), key=lambda x: -x[1][0][0])
-    lines = "\n".join("%s %s — %.0f m/s gacha" % (BANDS[level(d[0][0])][1], r, d[0][0])
-                      for r, d in order)
+    lines = []
+    for region, districts in order:
+        named = sorted(districts, key=lambda x: x[0], reverse=True)
+        items = ", ".join("%s %.0f m/s" % (name, gust) for gust, name in named)
+        lines.append("%s %s\\n%s" % (
+            BANDS[level(named[0][0])][1], region, items
+        ))
     head, advice = ADVICE[level(order[0][1][0][0])]  # strongest region decides
-    return ("<b>%s</b>\n🗓 %s\n\n%s\n\n%s\n\n"
+    return ("<b>%s</b>\\n🗓 %s\\n\\n%s\\n\\n%s\\n\\n"
             "<i>ℹ️ Norasmiy ogohlantirish, model prognoziga asoslangan.</i>"
-            % (head, title(start), lines, advice))
+            % (head, title(start), "\\n\\n".join(lines), advice))
 
 
 def pictures(starts):

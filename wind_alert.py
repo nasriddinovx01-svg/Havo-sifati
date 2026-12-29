@@ -58,6 +58,11 @@ ADVICE = [
 ]
 
 
+def note(msg, kind="notice"):
+    """Shown on the run's summary page in GitHub, so the outcome is visible without the log."""
+    print("::%s title=wind-alert::%s" % (kind, msg), flush=True)
+
+
 def level(v):
     """Index of the colour band, -1 below the threshold."""
     return sum(v >= edge for edge, _ in BANDS) - 1
@@ -265,6 +270,32 @@ def pictures(starts):
     return out
 
 
+def report(r):
+    res = json.load(r)
+    if res.get("ok"):
+        m = res.get("result", {})
+        note("Telegramga yuborildi: %s, xabar #%s" % (m.get("chat", {}).get("title", CHAT), m.get("message_id")))
+    return bool(res.get("ok"))
+
+
+def send_text(text):
+    """Plain sendMessage with a JSON body, the same way as air_alert.py."""
+    body = {"chat_id": CHAT, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+    if PANEL:
+        body["reply_markup"] = {"inline_keyboard": [[{"text": "💨 Shamol xaritasi", "url": PANEL}]]}
+    req = urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % TG,
+                                 data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return report(r)
+    except urllib.error.HTTPError as e:
+        note("Telegram xatosi (matn): " + e.read().decode()[:300], "error")
+    except Exception as e:
+        note("Telegram xatosi (matn): %s" % e, "error")
+    return False
+
+
 def send(text, photo):
     fields = {"chat_id": CHAT, "caption": text, "parse_mode": "HTML"}
     if PANEL:
@@ -281,11 +312,11 @@ def send(text, photo):
                                  headers={"Content-Type": "multipart/form-data; boundary=" + mark})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            return bool(json.load(r).get("ok"))
+            return report(r)
     except urllib.error.HTTPError as e:
-        print("telegram error:", e.read().decode()[:300], file=sys.stderr)
+        note("Telegram xatosi (rasm): " + e.read().decode()[:300], "error")
     except Exception as e:
-        print("telegram error:", e, file=sys.stderr)
+        note("Telegram xatosi (rasm): %s" % e, "error")
     return False
 
 
@@ -310,19 +341,30 @@ def main():
     found = forecast(data, load("districts.json"), now)
     # forget windows that are over
     sent = {k: v for k, v in state.get("sent", {}).items() if int(k) + 12 * 3600 > now}
-    news = fresh(found, sent)
+    # a run started by hand posts the current forecast even if it was posted before
+    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    news = found if manual else fresh(found, sent)
+    if DRY_RUN:
+        note("DRY_RUN yoqilgan: Telegramga hech narsa yuborilmaydi", "warning")
     code = 0
     if not news:
-        print("nothing new to warn about")
+        note("Yuborilmadi: %s" % ("bu vaqt uchun avval yuborilgan" if found
+                                 else "keyingi 12 soatlik oynada 15 m/s va undan kuchli shamol yo‘q"))
     else:
-        images = pictures(sorted(news))
+        try:
+            images = pictures(sorted(news))
+        except Exception as e:
+            note("PNG tayyorlanmadi, faqat matn yuboriladi: %s" % str(e)[:300], "warning")
+            images = {}
         for start in sorted(news):
             text = caption(start, news[start])
-            print(text, "\n[PNG: %d bytes]\n" % len(images[start]))
+            photo = images.get(start)
+            print(text, "\n[PNG: %d bytes]\n" % len(photo or b""))
             if DRY_RUN:
-                with open("preview_%d.png" % start, "wb") as f:
-                    f.write(images[start])
-            elif send(text, images[start]):
+                if photo:
+                    with open("preview_%d.png" % start, "wb") as f:
+                        f.write(photo)
+            elif (photo and send(text, photo)) or send_text(text):
                 old = sent.setdefault(str(start), {})
                 for r, d in news[start].items():
                     old[r] = max(old.get(r, -1), level(d[0][0]))

@@ -10,7 +10,6 @@ import functools
 import http.server
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -27,9 +26,9 @@ STATE_IN = os.environ.get("STATE_IN", "wind_state.json")
 STATE_OUT = os.environ.get("STATE_OUT", "wind_state_out.json")
 DRY_RUN = os.environ.get("DRY_RUN", "") == "true"
 
-LEAD = 6 * 3600               # announce the next 12-hour window 6 hours in advance
+AHEAD = 4                     # 12-hour windows to check: the current one and the next three
+LEAD = 6 * 3600               # post a window no earlier than 6 hours before it starts
 TOP = 5                       # districts named per region
-CAPTION_MAX = 1024            # Telegram limit for a photo caption
 BANDS = [(15, "🟡"), (18, "🟠"), (21, "🔴"), (25, "🟣"), (30, "🟤")]  # STRONG in index.html
 MIN = BANDS[0][0]
 TASHKENT = timezone(timedelta(hours=5))
@@ -56,11 +55,6 @@ ADVICE = [
      "Bino ichida, derazasiz xona yoki yo‘lakda bo‘ling. Uzilgan simlarga yaqinlashmang. "
      "Xavf tug‘ilsa, 112 ga qo‘ng‘iroq qiling."),
 ]
-
-
-def note(msg, kind="notice"):
-    """Shown on the run's summary page in GitHub, so the outcome is visible without the log."""
-    print("::%s title=wind-alert::%s" % (kind, msg), flush=True)
 
 
 def level(v):
@@ -149,22 +143,22 @@ def at(lat, lon, grid, frame):
 
 
 def windows(data, now):
-    """[(start, gust maximum per grid node)] for the one 00-12 / 12-00 Tashkent window to announce.
-    The 05:30 and 17:30 runs see the next window 6.5 hours ahead, the 11:30 and 23:30 runs check it
-    again just before it starts."""
+    """(start, gust maximum per grid node) for the coming 00-12 / 12-00 Tashkent windows."""
     half, offset = 12 * 3600, 5 * 3600
-    # Select the first Tashkent 00:00/12:00 window that starts at least
-    # LEAD hours after the actual run time. Never start from an old model frame.
-    target = now + LEAD
-    a = ((int(target + offset) + half - 1) // half) * half - offset
-    ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t >= target]
-    if not ix:
-        return []
-    frame = []
-    for n in range(len(data["frames"][0])):
-        vals = [data["frames"][i][n]["gmax"] for i in ix]
-        frame.append(max((v for v in vals if v is not None), default=None))
-    return [(a, frame)]
+    first = int((now + offset) // half) * half - offset
+    out = []
+    for w in range(AHEAD):
+        a = first + w * half
+        # hours that have already passed are not a warning
+        ix = [i for i, t in enumerate(data["times"]) if a <= t < a + half and t > now - 3600]
+        if not ix:
+            continue
+        frame = []
+        for n in range(len(data["frames"][0])):
+            vals = [data["frames"][i][n]["gmax"] for i in ix]
+            frame.append(max((v for v in vals if v is not None), default=None))
+        out.append((a, frame))
+    return out
 
 
 def forecast(data, districts, now):
@@ -205,36 +199,15 @@ def title(start):
     return "%d-%s, soat %s" % (d.day, MONTHS[d.month - 1], hours)
 
 
-def visible(text):
-    """Caption length as Telegram counts it: without tags, in UTF-16 units."""
-    return len(re.sub(r"<[^>]+>", "", text).encode("utf-16-le")) // 2
-
-
 def caption(start, regions):
-    """Affected regions and districts, shortened until Telegram's photo caption limit fits."""
+    """Short text under the picture; the districts are listed on the picture itself."""
     order = sorted(regions.items(), key=lambda x: -x[1][0][0])
+    lines = "\n".join("%s %s — %.0f m/s gacha" % (BANDS[level(d[0][0])][1], r, d[0][0])
+                      for r, d in order)
     head, advice = ADVICE[level(order[0][1][0][0])]  # strongest region decides
-    # None = every district, 0 = only the region and its maximum
-    for limit in (None, TOP, 3, 1, 0):
-        lines = []
-        for region, districts in order:
-            icon = BANDS[level(districts[0][0])][1]
-            if limit == 0:
-                lines.append("%s %s: %.0f m/s gacha" % (icon, region, districts[0][0]))
-                continue
-            shown = districts[:limit]
-            items = ", ".join("%s %.0f" % (name, gust) for gust, name in shown)
-            rest = len(districts) - len(shown)
-            if rest:
-                items += " va yana %d ta" % rest
-            lines.append("%s <b>%s</b> (m/s): %s" % (icon, region, items))
-        text = ("<b>%s</b>\n🗓 %s\n\n%s\n\n%s\n\n"
-                "<i>ℹ️ Norasmiy ogohlantirish, model prognoziga asoslangan.</i>\n\n"
-                "Meteokuzatuv | @kuzatuv_meteo"
-                % (head, title(start), "\n".join(lines), advice))
-        if visible(text) <= CAPTION_MAX:
-            break
-    return text
+    return ("<b>%s</b>\n🗓 %s\n\n%s\n\n%s\n\n"
+            "<i>ℹ️ Norasmiy ogohlantirish, model prognoziga asoslangan.</i>"
+            % (head, title(start), lines, advice))
 
 
 def pictures(starts):
@@ -270,32 +243,6 @@ def pictures(starts):
     return out
 
 
-def report(r):
-    res = json.load(r)
-    if res.get("ok"):
-        m = res.get("result", {})
-        note("Telegramga yuborildi: %s, xabar #%s" % (m.get("chat", {}).get("title", CHAT), m.get("message_id")))
-    return bool(res.get("ok"))
-
-
-def send_text(text):
-    """Plain sendMessage with a JSON body, the same way as air_alert.py."""
-    body = {"chat_id": CHAT, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
-    if PANEL:
-        body["reply_markup"] = {"inline_keyboard": [[{"text": "💨 Shamol xaritasi", "url": PANEL}]]}
-    req = urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % TG,
-                                 data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return report(r)
-    except urllib.error.HTTPError as e:
-        note("Telegram xatosi (matn): " + e.read().decode()[:300], "error")
-    except Exception as e:
-        note("Telegram xatosi (matn): %s" % e, "error")
-    return False
-
-
 def send(text, photo):
     fields = {"chat_id": CHAT, "caption": text, "parse_mode": "HTML"}
     if PANEL:
@@ -312,11 +259,11 @@ def send(text, photo):
                                  headers={"Content-Type": "multipart/form-data; boundary=" + mark})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            return report(r)
+            return bool(json.load(r).get("ok"))
     except urllib.error.HTTPError as e:
-        note("Telegram xatosi (rasm): " + e.read().decode()[:300], "error")
+        print("telegram error:", e.read().decode()[:300], file=sys.stderr)
     except Exception as e:
-        note("Telegram xatosi (rasm): %s" % e, "error")
+        print("telegram error:", e, file=sys.stderr)
     return False
 
 
@@ -341,30 +288,22 @@ def main():
     found = forecast(data, load("districts.json"), now)
     # forget windows that are over
     sent = {k: v for k, v in state.get("sent", {}).items() if int(k) + 12 * 3600 > now}
-    # a run started by hand posts the current forecast even if it was posted before
-    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    news = found if manual else fresh(found, sent)
-    if DRY_RUN:
-        note("DRY_RUN yoqilgan: Telegramga hech narsa yuborilmaydi", "warning")
+    due = {start: r for start, r in found.items() if start - now <= LEAD}
+    for start in sorted(found):
+        print("found: %s%s" % (title(start), "" if start in due else " (too early)"))
+    news = fresh(due, sent)
     code = 0
     if not news:
-        note("Yuborilmadi: %s" % ("bu vaqt uchun avval yuborilgan" if found
-                                 else "keyingi 12 soatlik oynada 15 m/s va undan kuchli shamol yo‘q"))
+        print("nothing new to warn about")
     else:
-        try:
-            images = pictures(sorted(news))
-        except Exception as e:
-            note("PNG tayyorlanmadi, faqat matn yuboriladi: %s" % str(e)[:300], "warning")
-            images = {}
+        images = pictures(sorted(news))
         for start in sorted(news):
             text = caption(start, news[start])
-            photo = images.get(start)
-            print(text, "\n[PNG: %d bytes]\n" % len(photo or b""))
+            print(text, "\n[PNG: %d bytes]\n" % len(images[start]))
             if DRY_RUN:
-                if photo:
-                    with open("preview_%d.png" % start, "wb") as f:
-                        f.write(photo)
-            elif (photo and send(text, photo)) or send_text(text):
+                with open("preview_%d.png" % start, "wb") as f:
+                    f.write(images[start])
+            elif send(text, images[start]):
                 old = sent.setdefault(str(start), {})
                 for r, d in news[start].items():
                     old[r] = max(old.get(r, -1), level(d[0][0]))

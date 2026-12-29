@@ -10,6 +10,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -28,6 +29,7 @@ DRY_RUN = os.environ.get("DRY_RUN", "") == "true"
 
 LEAD = 6 * 3600               # announce the next 12-hour window 6 hours in advance
 TOP = 5                       # districts named per region
+CAPTION_MAX = 1024            # Telegram limit for a photo caption
 BANDS = [(15, "🟡"), (18, "🟠"), (21, "🔴"), (25, "🟣"), (30, "🟤")]  # STRONG in index.html
 MIN = BANDS[0][0]
 TASHKENT = timezone(timedelta(hours=5))
@@ -198,20 +200,36 @@ def title(start):
     return "%d-%s, soat %s" % (d.day, MONTHS[d.month - 1], hours)
 
 
+def visible(text):
+    """Caption length as Telegram counts it: without tags, in UTF-16 units."""
+    return len(re.sub(r"<[^>]+>", "", text).encode("utf-16-le")) // 2
+
+
 def caption(start, regions):
-    """List each affected region and its districts with forecast gust speeds."""
+    """Affected regions and districts, shortened until Telegram's photo caption limit fits."""
     order = sorted(regions.items(), key=lambda x: -x[1][0][0])
-    lines = []
-    for region, districts in order:
-        named = sorted(districts, key=lambda x: x[0], reverse=True)
-        items = ", ".join("%s %.0f m/s" % (name, gust) for gust, name in named)
-        lines.append("%s %s\\n%s" % (
-            BANDS[level(named[0][0])][1], region, items
-        ))
     head, advice = ADVICE[level(order[0][1][0][0])]  # strongest region decides
-    return ("<b>%s</b>\\n🗓 %s\\n\\n%s\\n\\n%s\\n\\n"
-            "<i>ℹ️ Norasmiy ogohlantirish, model prognoziga asoslangan.</i>"
-            % (head, title(start), "\\n\\n".join(lines), advice))
+    # None = every district, 0 = only the region and its maximum
+    for limit in (None, TOP, 3, 1, 0):
+        lines = []
+        for region, districts in order:
+            icon = BANDS[level(districts[0][0])][1]
+            if limit == 0:
+                lines.append("%s %s: %.0f m/s gacha" % (icon, region, districts[0][0]))
+                continue
+            shown = districts[:limit]
+            items = ", ".join("%s %.0f" % (name, gust) for gust, name in shown)
+            rest = len(districts) - len(shown)
+            if rest:
+                items += " va yana %d ta" % rest
+            lines.append("%s <b>%s</b> (m/s): %s" % (icon, region, items))
+        text = ("<b>%s</b>\n🗓 %s\n\n%s\n\n%s\n\n"
+                "<i>ℹ️ Norasmiy ogohlantirish, model prognoziga asoslangan.</i>\n\n"
+                "Meteokuzatuv | @kuzatuv_meteo"
+                % (head, title(start), "\n".join(lines), advice))
+        if visible(text) <= CAPTION_MAX:
+            break
+    return text
 
 
 def pictures(starts):

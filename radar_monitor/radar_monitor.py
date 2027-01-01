@@ -54,6 +54,8 @@ MAIN_DBZ = float(os.getenv("MAIN_DBZ", "10"))      # "asosiy bulut" uchun minima
 # Farg'ona vodiysi (diagnostika uchun): lon_min, lat_min, lon_max, lat_max
 VALLEY_BOX = (70.3, 39.8, 73.7, 41.5)
 VALLEY_KEY = "__vodiy__"
+WEST_KEY = "__garb__"
+WEST_NAMES = ("qoraqalpog", "karakalpak", "xorazm", "khorezm")  # bitta ko'rinishda ko'rsatiladi
 VALLEY_LABEL = "Farg'ona vodiysi"
 VALLEY_NAMES = ("namangan", "andij", "farg", "ferg")        # Farg'ona vodiysi viloyatlari (normallashgan nomlar)
 TOL_S = int(os.getenv("FRAME_TOL_S", "450"))        # slotga moslash: +-7.5 daqiqa (avval 150 sek edi)
@@ -1035,9 +1037,10 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
     groups: dict[str, list[int]] = {}
     for i in zones:
         r_ = districts[i]["region"]
-        groups.setdefault(VALLEY_KEY if in_valley(r_) else r_, []).append(i)
-    top = sorted(groups.items(), key=lambda g: (g[0] == VALLEY_KEY, sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])),
-                 reverse=True)[:4]  # vodiyda signal bo'lsa, u doim birinchi ko'rsatiladi
+        key = VALLEY_KEY if in_valley(r_) else WEST_KEY if _norm(r_).startswith(WEST_NAMES) else r_
+        groups.setdefault(key, []).append(i)
+    top = sorted(groups.items(), key=lambda g: (g[0] == VALLEY_KEY, g[0] == WEST_KEY, sum(zones[i].get("score", zones[i]["pixels"]) for i in g[1])),
+                 reverse=True)[:4]  # signal bo'lsa: avval vodiy, keyin Qoraqalpog'iston va Xorazm
 
     out: list = []
     for region, ids in top:
@@ -1059,7 +1062,13 @@ def zoom_frames(base: Image.Image, slot_layers: list, zones: dict, strong: dict,
             names = ""
         else:
             names = ", ".join(districts[i]["title"] for i in sorted(ids, key=lambda i: -zones[i].get("score", 0))[:4])
-        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {VALLEY_LABEL if region == VALLEY_KEY else region_label(region)}"
+        if region == VALLEY_KEY:
+            area = VALLEY_LABEL
+        elif region == WEST_KEY:
+            area = " va ".join(sorted({region_label(districts[i]["region"]) for i in ids}))
+        else:
+            area = region_label(region)
+        title = ("Kuchli yog'in" if any(i in strong for i in ids) else "Yog'in") + f" bo'lishi mumkin: {area}"
 
         def label(img: Image.Image, when: str) -> Image.Image:
             td = ImageDraw.Draw(img)
